@@ -29,6 +29,7 @@ trap cleanup EXIT
 APP="$work/键间.app"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp mac/Info.plist "$APP/Contents/"
+cp LICENSE "$APP/Contents/Resources/LICENSE"
 cp docs/Guide.md "$APP/Contents/Resources/练习指南.md"
 cp mac/AppIcon.icns "$APP/Contents/Resources/"
 cp tests/Fixtures/duet.pdf "$APP/Contents/Resources/五指阶梯.pdf"

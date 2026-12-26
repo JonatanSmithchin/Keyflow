@@ -1,0 +1,62 @@
+键间 Keyflow 非商业许可协议（禁止 Claude 处理源码）第 1.0 版
+Keyflow Noncommercial License — No Claude Source Processing 1.0
+SPDX-License-Identifier: LicenseRef-Keyflow-NC-NoClaude-1.0
+
+Copyright (c) 2026 JonatanSmithchin and Keyflow contributors
+
+一、适用范围
+
+本许可适用于本项目中由键间权利人提供并有权许可的原创代码、构建脚本、
+文档、资源及其编译产物，以下合称“本作品”。另有许可声明的内容除外。
+Audiveris、Java 运行时、其他第三方组件和第三方曲谱各自适用原有许可。
+本许可对这些内容不附加限制，也不改变用户对自己乐谱和演奏数据的权利。
+
+二、非商业授权
+
+在遵守本许可全部条件的前提下，权利人免费授予你非独占的许可，允许你
+出于非商业目的下载、阅读、复制、编译、运行、研究、修改本作品，并免费
+分享原版或修改版的源代码和编译产物。例如，你可以在自己的 Mac 上编译
+键间、用它练琴，或与他人免费分享你修复的版本。
+
+三、禁止商业使用
+
+本许可不授予商业使用权。不得以获得商业利益或金钱报酬为目的使用本作品
+的全部或部分，包括修改版。禁止的用途包括出售副本、收费分发、作为付费
+课程或服务的一部分提供、用于营利性业务运营，或集成到商业产品中。即使
+本作品本身未单独收费，上述限制仍适用。
+
+四、禁止 Claude 处理源码
+
+任何个人或组织均不得直接或间接将本作品的全部或部分源代码提供给任何
+Claude 模型、Claude Code 或 Anthropic API 读取、接收或处理。此限制适用
+于商业和非商业用途，也适用于修改后的源码、脚本、代码片段、包含源码的
+补丁、截图、提示词和上下文。
+
+不得以粘贴、上传、提供仓库访问权限、调用接口等方式提交源码，也不得
+通过编辑器插件、代码助手、代理、自动化工作流或第三方平台将源码传递给
+上述模型或服务。不得将源码用于上述模型或服务的训练、评测、索引、推理、
+调试、审查或其他处理。即使服务承诺不保留输入或不将输入用于训练，此项
+限制仍适用。仅公开托管供他人自行获取本作品，不构成向这些服务的授权。
+
+五、再分发与权利保留
+
+分发本作品或含有本作品的修改版时，须保留本版权声明、本许可全文及原有
+第三方声明；不得向接收方授予超出本许可的本作品使用权。未明确授予的
+权利由各权利人保留。本许可不限制适用法律规定不得排除的权利。
+
+六、免责声明
+
+在适用法律允许的范围内，本作品按现状提供，不附带任何明示或暗示的保证，
+包括对适销性、特定用途适用性或不侵权的保证。权利人及贡献者对因使用、
+无法使用或分发本作品而产生的损失，在法律允许的范围内不承担责任。
+
+English summary (the Chinese terms above govern)
+
+You may use, build, modify, and share Keyflow free of charge for noncommercial
+purposes only. Retain the copyright, full license, and third-party notices.
+Commercial use is prohibited. Nobody may submit any part of Keyflow source
+code, including modified code or snippets, to any Claude model, Claude Code,
+or the Anthropic API, directly or through integrations. This restriction also
+applies to noncommercial use and services that do not retain or train on inputs.
+Third-party materials remain under their own terms. Provided as is, without
+warranty, to the extent permitted by law.

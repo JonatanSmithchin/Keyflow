@@ -2,7 +2,9 @@
 
 **在 Mac 上按自己的速度练琴。** 弹下第一个音就开始，键间会根据落键时间估算速度。练完可以回放，看看哪一拍抢了、哪只手慢了，再跳回那两小节重练。没有接琴也能用电脑键盘试弹。
 
-[从源码构建](#从源码构建) · [第一次练习](#第一次练习) · [练习指南](docs/Guide.md) · [更新记录](CHANGELOG.md) · [开发者分发指南](docs/Release.md)
+[从源码构建](#从源码构建) · [第一次练习](#第一次练习) · [练习指南](docs/Guide.md) · [更新记录](CHANGELOG.md) · [开发者分发指南](docs/Release.md) · [许可](LICENSE)
+
+**仅限非商业使用。** 可以自行编译、修改和免费分享。禁止将键间源码或片段交给 Claude、Claude Code 或 Anthropic API 处理，包括通过编辑器插件和第三方服务转交。详见[键间许可协议](LICENSE)。
 
 ## 适合怎样的练习
 
@@ -169,7 +171,15 @@ git tag -n
 
 查看旧版时，先用 `git tag -n` 确认已有的标签，再用 `git worktree add --detach ../Keyflow-old 标签名` 单独检出，保留当前工作目录。
 
-本仓库提供键间源代码，供下载、在自己的 Mac 上编译和使用。键间自身暂未指定通用开源许可证。第三方软件和曲谱各有自己的许可条款。
+## 使用许可
+
+键间自有内容采用[键间非商业许可协议（禁止 Claude 处理源码）第 1.0 版](LICENSE)。源码公开，允许非商业用途下的编译、使用、修改和免费分享。分发源码或应用时请保留版权、许可全文和第三方声明。
+
+- 禁止出售、收费分发、用于付费课程或服务，以及集成到商业产品中。
+- 禁止任何人将源码、改动片段、含代码的截图或补丁发送给 Claude、Claude Code 或 Anthropic API。即使不用于训练也受此限制。打开项目之前，请检查编辑器的自动索引、模型路由和代码审查设置。
+- 本许可仅适用于键间自有内容。你导入的乐谱和自己的演奏数据不受这份许可约束。
+
+**Noncommercial use only.** Do not send Keyflow source code to Claude, Claude Code, or the Anthropic API, including through third-party tools. See [LICENSE](LICENSE).
 
 ## 第三方软件和曲谱
 

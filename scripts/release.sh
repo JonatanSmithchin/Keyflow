@@ -89,6 +89,9 @@ mount_image
 installed="$work/mount/键间.app"
 [ "$(readlink "$work/mount/Applications")" = /Applications ] || die "缺少应用程序快捷方式。"
 codesign --verify --deep --strict --all-architectures "$installed"
+cmp LICENSE "$installed/Contents/Resources/LICENSE" || die "磁盘映像中键间许可缺失或不一致。"
+cmp docs/ThirdParty/AGPL-3.0.txt "$installed/Contents/Resources/ThirdParty/AGPL-3.0.txt" ||
+    die "磁盘映像中 Audiveris 许可缺失或不一致。"
 echo "从只读 DMG 验证 PDF、JPEG 和 PNG 识谱…"
 ./scripts/test-scan.sh "$installed" clean
 unmount_image
