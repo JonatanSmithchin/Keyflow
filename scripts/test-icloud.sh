@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 ref=".benchmarks/icloud-v0.7.json"
 library="$HOME/Library/Mobile Documents/com~apple~CloudDocs/乐谱"
 if [ ! -r "$ref" ]; then
-    echo "找不到本机对照记录 $ref。先用 scripts/test-library.sh 测试并确认新记录。"
+    echo "找不到本机对照记录 ${ref}。先用 scripts/test-library.sh 测试并确认新记录。"
     exit 2
 fi
 if [ ! -d "$library" ]; then

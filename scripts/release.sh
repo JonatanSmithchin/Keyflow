@@ -28,11 +28,11 @@ if [ "$mode" = --local ]; then
     identity=--local-only
     echo "本机演练，不会使用开发者证书或提交 Apple。请勿分发此磁盘映像。"
 else
-    for tool in notarytool stapler; do xcrun --find "$tool" >/dev/null || die "缺少 $tool。"; done
+    for tool in notarytool stapler; do xcrun --find "$tool" >/dev/null || die "缺少 ${tool}。"; done
     identity=$(./scripts/sign-macos.sh --resolve-identity "${KEYFLOW_SIGN_IDENTITY:-}") ||
         die "请参照 docs/Release.md 配置签名。"
     xcrun notarytool history --keychain-profile "$profile" >/dev/null ||
-        die "无法验证公证凭据或连接 Apple。请检查网络与钥匙串配置 $profile。"
+        die "无法验证公证凭据或连接 Apple。请检查网络与钥匙串配置 ${profile}。"
     if [ "$mode" = --check ]; then
         echo "发布工具、签名身份和公证凭据预检通过。"
         exit 0
@@ -105,7 +105,7 @@ if [ "$mode" != --local ]; then
     request=$(plutil -extract id raw "$result" 2>/dev/null) || request=""
     status=$(plutil -extract status raw "$result" 2>/dev/null) || status=""
     if [[ "$request" =~ ^[[:xdigit:]-]{36}$ ]]; then
-        echo "公证请求 $request，状态 $status"
+        echo "公证请求 ${request}，状态 $status"
         xcrun notarytool log "$request" --keychain-profile "$profile" "$output/logs/$request.json" ||
             echo "暂时无法获取公证日志。可稍后用请求编号查询。" >&2
     else

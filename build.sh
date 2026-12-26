@@ -17,7 +17,7 @@ fi
 mkdir -p "$BUILD" .cache
 target="$BUILD/键间.app"
 if [ -L "$target" ] || { [ -e "$target" ] && [ ! -f "$target/Contents/MacOS/Keyflow" ]; }; then
-    echo "无法安全替换 $target，请另选 BUILD 目录。" >&2
+    echo "无法安全替换 ${target}，请另选 BUILD 目录。" >&2
     exit 1
 fi
 work=$(mktemp -d "$BUILD/.keyflow.XXXXXXXX")
