@@ -1,0 +1,41 @@
+.DS_Store
+.build/
+.cache/
+.cache-*/
+build/
+DerivedData/
+*.dSYM/
+*.xcuserstate
+xcuserdata/
+.swiftpm/
+.vendor/
+vendor/
+app/core.js
+*.app/
+*.dmg
+*.log
+# User files, imported scores and personal practice data never belong in this repository.
+Practice/
+Scores/
+Recordings/
+UserData/
+settings.json
+/键间.app
+
+# Local regression digests
+/.benchmarks/
+
+# Independent local feature branches
+/.worktrees/
+
+# Private packaging inputs and local exports
+/dist/
+/output/
+.env
+.env.*
+*.p12
+*.p8
+*.pem
+*.keychain*
+*.mobileprovision
+*.provisionprofile

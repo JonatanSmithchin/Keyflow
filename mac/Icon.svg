@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+<defs>
+ <linearGradient id="shell" x1=".2" y1="0" x2=".82" y2="1"><stop stop-color="#9785ff"/><stop offset=".44" stop-color="#7556fa"/><stop offset="1" stop-color="#4632bf"/></linearGradient>
+ <linearGradient id="key" x1="0" y1="0" x2=".35" y2="1"><stop stop-color="#fff"/><stop offset="1" stop-color="#e6eaff"/></linearGradient>
+ <linearGradient id="pulse" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#acffea"/><stop offset="1" stop-color="#49e3bb"/></linearGradient>
+ <filter id="shadow" x="-25%" y="-25%" width="150%" height="160%"><feDropShadow dx="0" dy="18" stdDeviation="18" flood-color="#161147" flood-opacity=".28"/></filter>
+ <filter id="emboss" x="-60%" y="-50%" width="220%" height="220%"><feDropShadow dx="0" dy="12" stdDeviation="6" flood-color="#180e61" flood-opacity=".26"/></filter>
+</defs>
+<g filter="url(#shadow)"><rect x="100" y="100" width="824" height="824" rx="188" fill="url(#shell)"/></g>
+<rect x="106" y="106" width="812" height="812" rx="182" fill="none" stroke="#fff" stroke-opacity=".16" stroke-width="7"/>
+<g transform="rotate(13 512 512)" filter="url(#emboss)">
+ <rect x="281" y="358" width="106" height="306" rx="53" fill="url(#key)"/>
+ <rect x="459" y="248" width="106" height="528" rx="53" fill="url(#key)"/>
+ <rect x="637" y="384" width="106" height="328" rx="53" fill="url(#key)"/>
+ <circle cx="690" cy="287" r="57" fill="url(#pulse)"/>
+</g></svg>

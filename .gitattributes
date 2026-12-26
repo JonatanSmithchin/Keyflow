@@ -1,0 +1,7 @@
+*.pdf binary
+*.mxl binary
+*.jpg binary
+*.png binary
+*.icns binary
+*.swift text eol=lf
+*.sh text eol=lf
