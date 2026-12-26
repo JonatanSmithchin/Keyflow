@@ -51,7 +51,9 @@ import SwiftUI
     }
     func handle(_ e: NSEvent) -> NSEvent? {
         guard e.window === window else { return e }
-        if e.type == .scrollWheel && studio.page == .score && studio.style != .roll && studio.panel == nil {
+        if e.type == .scrollWheel && studio.page == .score && studio.style.usesScoreRows && studio.panel == nil
+            && !studio.studyingHarmony
+        {
             if !e.momentumPhase.isEmpty { return nil }
             if e.timestamp - wheelTime > 0.23 { wheelDelta = 0 }
             wheelDelta += e.scrollingDeltaY
@@ -60,6 +62,10 @@ import SwiftUI
                 if wheelDelta != 0 { studio.turnRows(wheelDelta < 0 ? 1 : -1) }
                 wheelDelta = 0
             }
+            return nil
+        }
+        if studio.harmonyActive, e.type == .keyUp, let pitch = macKeys[e.keyCode] {
+            studio.releaseHarmonyKey(pitch, from: .keyboard)
             return nil
         }
         if !studio.mic.armed, e.type == .keyUp, let p = macKeys[e.keyCode], studio.held.contains(p) {
@@ -93,6 +99,8 @@ import SwiftUI
                 studio.intake.stop(studio)
             } else if studio.panel != nil {
                 studio.panel = nil
+            } else if studio.studyingHarmony {
+                studio.leaveHarmony()
             } else if studio.mic.armed {
                 studio.endListening()
             } else if studio.playing {
@@ -103,6 +111,17 @@ import SwiftUI
                 studio.focus = false
             }
             return nil
+        }
+        if studio.harmonyActive {
+            if e.keyCode == 49 {
+                if !e.isARepeat { studio.harmonyPlayer.togglePause() }
+                return nil
+            }
+            if let pitch = macKeys[e.keyCode] {
+                if !e.isARepeat { studio.playHarmonyKey(pitch, from: .keyboard) }
+                return nil
+            }
+            return e
         }
         if studio.panel == .importing && studio.intake.listening && !(window.firstResponder is NSTextView) {
             let replay = studio.intake.review
@@ -120,7 +139,7 @@ import SwiftUI
             studio.skipPlayback(e.keyCode == 123 ? -1 : 1)
             return nil
         }
-        if studio.page == .score {
+        if studio.page == .score && studio.style.usesScoreRows {
             if [125, 121].contains(e.keyCode) {
                 studio.turnRows(1)
                 return nil
@@ -211,6 +230,7 @@ import SwiftUI
             configuration: NSWorkspace.OpenConfiguration(), completionHandler: nil)
     }
     func windowDidResignKey(_ notification: Notification) {
+        if studio.harmonyActive { studio.clearHarmonyInput() }
         studio.lostMicFocus()
         for p in studio.held.subtracting(studio.playedOnMIDI) { studio.keyUp(p) }
     }

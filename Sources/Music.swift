@@ -244,26 +244,34 @@ struct Lesson: Identifiable, Codable {
         }
         return result.sorted { $0.beat == $1.beat ? $0.pitch < $1.pitch : $0.beat < $1.beat }
     }
-    func playable(_ hand: Hand) -> [StaffNote] {
+    // Join ties by voice. Preserve independent gestures until each voice's
+    // chords, ornaments and stroke counts have been interpreted.
+    private func connected(_ hand: Hand) -> [StaffNote] {
         var list = [StaffNote]()
-        var active = [Int: Int]()
-        // Build each hand's tie chain before sharing a unison key. A
-        // right-hand attack must not hide a longer tie in the left hand.
-        for n in parts where hand.includes(n.hand) {
-            let code = n.pitch + (n.hand == .left ? 128 : 0)
-            if n.tieIn, let index = active[code],
-                tieSpan(list[index], n)
-            {
+        let notes = parts
+        let predecessors = tiePredecessors(notes)
+        var owners = [Int: Int]()
+        for (i, n) in notes.enumerated() where hand.includes(n.hand) {
+            let index: Int
+            if let prior = predecessors[i], let slot = owners.removeValue(forKey: prior) {
+                index = slot
                 let old = list[index]
                 list[index].key = Target(n.pitch, old.finger, (n.beat + n.length - old.beat).roundedToTick)
                 let tails = n.graces.filter { $0.after }
                 if !tails.isEmpty { list[index].changeSymbols { $0.graces += tails } }
-                if !n.tieOut { active.removeValue(forKey: code) }
-                continue
+            } else {
+                index = list.count
+                list.append(n)
             }
-            if n.tieOut { active[code] = list.count } else { active.removeValue(forKey: code) }
-            list.append(n)
+            if n.tieOut { owners[i] = index }
         }
+        return list
+    }
+    func performanceVoices(_ hand: Hand) -> [StaffNote] {
+        measured(connected(hand))
+    }
+    func playable(_ hand: Hand, expandRolls: Bool = false) -> [StaffNote] {
+        let list = expandRolls ? performanceVoices(hand) : connected(hand)
         var result = [StaffNote]()
         var occupied = [Int: Int]()
         var onset = -1.0
@@ -286,7 +294,7 @@ struct Lesson: Identifiable, Codable {
         return result
     }
     func steps(_ hand: Hand) -> [Step] {
-        let list = measured(playable(hand))
+        let list = playable(hand, expandRolls: true)
         return Dictionary(grouping: list, by: \.beat).map { Step(beat: $0.key, keys: $0.value) }
             .sorted { $0.beat < $1.beat }
     }

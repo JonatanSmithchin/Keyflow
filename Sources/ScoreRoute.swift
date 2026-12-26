@@ -247,12 +247,13 @@ struct PlaybackRoute {
         let start = Double((visit.bar - 1) * l.meter)
         return l.writtenBeat(from: start, elapsed: max(0, elapsed - visit.at), until: start + Double(l.meter))
     }
-    func attacks(_ l: Lesson, notes: [StaffNote]) -> [ScoreAttack] {
+    func attacks(_ l: Lesson, hand: Hand) -> [ScoreAttack] {
+        let notes = l.performanceVoices(hand)
         var events = [ScoreAttack]()
         for section in sections {
-            for e in l.attacks(notes, from: section.from, to: section.to) {
-                events.append(
-                    .init(note: e.note, at: section.at + e.at, pitch: e.pitch, span: e.span, grace: e.grace))
+            for var e in l.attacks(notes, from: section.from, to: section.to) {
+                e.at += section.at
+                events.append(e)
             }
         }
         return events

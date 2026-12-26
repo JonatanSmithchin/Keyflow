@@ -148,7 +148,8 @@ extension ScoreCodec {
             if signs.contains(.fermata) { tags += hold(true) }
             if signs.contains(.invertedFermata) { tags += hold(false) }
             var arts = ""
-            for sign in [ScoreSign.accent, .staccato, .tenuto] where signs.contains(sign) {
+            for sign in [ScoreSign.accent, .marcato, .staccato, .staccatissimo, .detachedLegato, .tenuto]
+            where signs.contains(sign) {
                 arts += "<\(sign.rawValue)/>"
             }
             if !arts.isEmpty { tags += "<articulations>" + arts + "</articulations>" }

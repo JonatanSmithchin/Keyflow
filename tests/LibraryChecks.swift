@@ -27,12 +27,13 @@ import Foundation
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
     static func tick(_ value: Double) -> Int { Int((value * 10080).rounded()) }
-    static func events(_ lesson: Lesson) -> [String] {
+    static func events(_ lesson: Lesson, v07Accents: Bool = false) -> [String] {
         var rows = [String]()
         for n in lesson.parts {
             let prefix = "\(tick(n.beat)) \(n.hand.rawValue)"
             let clef = lesson.clef(for: n.hand, at: n.beat).rawValue
-            let signs = n.signs.map(\.rawValue).sorted().joined(separator: ",")
+            let signs = n.signs.map { v07Accents && $0 == .marcato ? ScoreSign.accent.rawValue : $0.rawValue }
+                .sorted().joined(separator: ",")
             let style = "\(n.printedName) \(n.printedAccidental == true) \(n.finger) \(clef)"
             let slurs = n.slurs.map { "\($0.number) \($0.kind.rawValue) \($0.above.map(String.init) ?? "-")" }
                 .sorted().joined(separator: ",")
@@ -60,11 +61,12 @@ import Foundation
         }
         return out
     }
-    static func audit(_ l: Lesson, url: URL, pages: Int) throws -> Metrics {
+    static func audit(_ l: Lesson, url: URL, pages: Int, v07Accents: Bool = false) throws -> Metrics {
         let rows = events(l)
         let stored = try JSONDecoder().decode(Lesson.self, from: JSONEncoder().encode(l))
         guard l.sane, stored.sane, l.parts == stored.parts, l.restMarks == stored.restMarks,
-            l.systems == stored.systems,
+            l.systems == stored.systems, l.tempo == stored.tempo, l.sourceTempo == stored.sourceTempo,
+            l.tempoWord == stored.tempoWord, l.navigation == stored.navigation, l.playOrder == stored.playOrder,
             l.verifiedBars == stored.verifiedBars, l.reviewReasons == stored.reviewReasons,
             l.pedalSigns == stored.pedalSigns, l.keyChanges == stored.keyChanges, l.clefs == stored.clefs,
             !l.parts.isEmpty,
@@ -74,6 +76,17 @@ import Foundation
             throw ScoreFailure("曲库保存再读回不一致")
         }
         let repeatScore = try ScoreCodec.musicXML(ScoreCodec.write(l), title: "round trip")
+        guard repeatScore.tempo == l.tempo && repeatScore.tempoWord == l.tempoWord,
+            repeatScore.sourceTempo?.unit == l.sourceTempo?.unit,
+            repeatScore.sourceTempo?.dots == l.sourceTempo?.dots,
+            repeatScore.sourceTempo?.value == l.sourceTempo?.value
+        else { throw ScoreFailure("MusicXML 重读后速度标记或起始拍值改变") }
+        func navigation(_ score: Lesson) -> [String] {
+            (score.navigation ?? []).map { "\($0.bar) \($0.kind) \($0.times) \($0.passes)" }.sorted()
+        }
+        guard navigation(l) == navigation(repeatScore), repeatScore.playOrder == nil else {
+            throw ScoreFailure("MusicXML 反复或跳转位置改变，或未经选择就开始反复")
+        }
         guard rows == events(repeatScore) else {
             let other = events(repeatScore)
             let diff = Set(rows).subtracting(other).count
@@ -122,15 +135,20 @@ import Foundation
                 guard let p = pdf.page(at: i), let ink = PrintedPage.read(p) else { throw ScoreFailure("原始符头计数失败") }
                 let heads = ink.glyphs.filter { $0.isHead }
                 let unit = median(heads.map(\.size)) / 4
-                guard let right = PrintedGeometry(ink)?.systems.map(\.right).max() else {
+                guard let systems = PrintedGeometry(ink)?.systems, !systems.isEmpty else {
                     throw ScoreFailure("缺少谱行边界")
                 }
-                // Count each complete printed arc once, at its final endpoint.
-                // A fragment cut at a right margin continues on the next line.
-                expectedArcs +=
-                    ink.arcs
-                    .filter { $0.count >= 7 && $0[3].x - $0[0].x > 0.52 * unit && $0[3].x < (right - 0.8) * unit }
-                    .count
+                // Read raw ribbons independently of endpoint matching. The first
+                // Bezier can run in either direction. Each continuation counts
+                // only at its rightmost endpoint, away from the staff margin.
+                for arc in ink.arcs where arc.count >= 7 && abs(arc[3].x - arc[0].x) > 0.52 * unit {
+                    let end = arc[0].x < arc[3].x ? arc[3] : arc[0]
+                    let y = end.y / unit
+                    let line =
+                        systems.first { $0.cropTop <= y && y < $0.cropBottom }
+                        ?? systems.min { abs(($0.top + $0.bottom) / 2 - y) < abs(($1.top + $1.bottom) / 2 - y) }
+                    if let line, end.x / unit < line.right - 0.8 { expectedArcs += 1 }
+                }
                 let bars = Set(barCounts.filter { $0.page == i }.flatMap(\.measures).map(\.bar))
                 let notes = l.parts.filter { bars.contains(1 + Int($0.beat) / l.meter) }
                 let rests = l.restMarks.filter { bars.contains(1 + Int($0.beat) / l.meter) && $0.hidden != true }
@@ -139,12 +157,38 @@ import Foundation
                     rests.count == ink.glyphs.filter({ $0.isRest }).count
                 else { throw ScoreFailure("第 \(i) 页符头或休止计数不符") }
                 for (sign, codes) in [
-                    (ScoreSign.trill, [0xe566]), (.staccato, [0xe4a2, 0xe4a3, 0xe4b0, 0xe4b1]),
-                    (.tenuto, [0xe4a4, 0xe4a5]), (.accent, [0xe4a0, 0xe4a1, 0xe4ac, 0xe4ad, 0xe4b0, 0xe4b1]),
+                    (ScoreSign.trill, [0xe566]), (.staccato, [0xe4a2, 0xe4a3, 0xe4ae, 0xe4af, 0xe4b0, 0xe4b1]),
+                    (.staccatissimo, Array(0xe4a6...0xe4ab)), (.detachedLegato, [0xe4b2, 0xe4b3]),
+                    (.tenuto, [0xe4a4, 0xe4a5, 0xe4b4, 0xe4b5, 0xe4bc, 0xe4bd]),
+                    (.marcato, [0xe4ac, 0xe4ad, 0xe4ae, 0xe4af, 0xe4bc, 0xe4bd]),
+                    (.accent, [0xe4a0, 0xe4a1, 0xe4b0, 0xe4b1, 0xe4b4, 0xe4b5]),
                 ] {
                     let printed = ink.glyphs.filter { codes.contains($0.code) }.count
                     guard notes.filter({ $0.signs.contains(sign) }).count == printed else {
                         throw ScoreFailure("第 \(i) 页\(sign.label)计数不符")
+                    }
+                }
+                // The original 0.7 digest classified marcato as accent.
+                // Independently verify every printed chevron before comparing
+                // an old digest, including its bar and horizontal position.
+                let chevrons = ink.glyphs.filter {
+                    [0xe4ac, 0xe4ad, 0xe4ae, 0xe4af, 0xe4bc, 0xe4bd].contains($0.code)
+                }
+                let strong = notes.filter { $0.signs.contains(.marcato) }
+                for line in barCounts where line.page == i {
+                    for bar in line.measures {
+                        let printed =
+                            chevrons.filter {
+                                let x = $0.x / ink.width
+                                let y = $0.y / ink.height
+                                return x >= bar.left && x < bar.right && y >= line.top && y < line.bottom
+                            }
+                            .map(\.x).sorted()
+                        let anchored = strong.filter { Int($0.beat) / l.meter + 1 == bar.bar }
+                            .compactMap { $0.anchor?.x }.map { $0 * ink.width }.sorted()
+                        guard printed.count == anchored.count,
+                            zip(printed, anchored).allSatisfy({ abs($0 - $1) <= 1.6 * unit })
+                        else { throw ScoreFailure("第 \(bar.bar) 小节的强重音数量或位置与原稿不符") }
                     }
                 }
                 let holds =
@@ -181,14 +225,25 @@ import Foundation
             if report.conflict { throw ScoreFailure("原图的谱行或小节线与电子谱对不上") }
         }
         let keys = (l.keyChanges ?? []).map { "\($0.bar) \($0.fifths) \(tick($0.offset ?? 0))" }
-        var summary = rows + silences(l).map { "\($0.key) \($0.value)" }.sorted() + keys
+        // This transformation is confined to archived v0.7 digests.
+        // New baselines, the full XML round trip and the checks above
+        // always distinguish accent and marcato.
+        let digestRows: [String]
+        if v07Accents, l.verifiedBars != nil, l.parts.contains(where: { $0.signs.contains(.marcato) }) {
+            let count = l.parts.filter { $0.signs.contains(.marcato) }.count
+            print("原谱和 MusicXML 已核对 \(count) 个强重音，按 0.7 的重音分类比对旧摘要")
+            digestRows = events(l, v07Accents: true)
+        } else {
+            digestRows = rows
+        }
+        var summary = digestRows + silences(l).map { "\($0.key) \($0.value)" }.sorted() + keys
         summary += ["\(l.meter)/\(l.denominator) \(l.keySignature) \(l.tempo)", "review \(l.checkBars)"]
         summary += barCounts.map { "\($0.page) \($0.measures.map(\.bar))" }
         summary += (l.shortBars ?? []).map { "\($0.bar) \(tick($0.beats)) \($0.pickup)" }
         // A separate digest per bar lets a failure identify where it
         // happened without putting any sheet material in the baseline.
         var grouped = Array(repeating: [String](), count: l.bars)
-        for v in rows + silences(l).map({ "\($0.key) \($0.value)" }) {
+        for v in digestRows + silences(l).map({ "\($0.key) \($0.value)" }) {
             let tokens = v.split(separator: " ", maxSplits: 2)
             guard tokens.count > 1, let t = Int(tokens[tokens[0] == "pedal" ? 1 : 0]) else { continue }
             grouped[cap(t / (10080 * l.meter), 0, l.bars - 1)].append(v)
@@ -239,7 +294,9 @@ import Foundation
         let baseline = option("--baseline")
         let strict = args.contains("--strict")
         let known = args.contains("--recorded-only")
-        args.removeAll { $0 == "--strict" || $0 == "--recorded-only" }
+        let v07 = args.contains("--v07-accents")
+        args.removeAll { $0 == "--strict" || $0 == "--recorded-only" || $0 == "--v07-accents" }
+        if v07 && (baseline == nil || record != nil) { throw ScoreFailure("0.7 重音分类只用于核对旧版摘要") }
         guard !args.isEmpty, record == nil || baseline == nil, !known || baseline != nil else {
             throw ScoreFailure(
                 "用法  scripts/test-library.sh [--app 应用] [--record 新文件 | --baseline 快照] [--recorded-only] [--strict] 目录或乐谱…"
@@ -291,7 +348,7 @@ import Foundation
                     first: 1, last: max(1, pages),
                     deskew: Recognition.imageTypes.contains(u.pathExtension.lowercased()))
                 let l = try await Recognition.read(u, options: options, using: helper)
-                let m = try audit(l, url: u, pages: pages)
+                let m = try audit(l, url: u, pages: pages, v07Accents: v07)
                 var passages = [String]()
                 for hand in [Hand.left, .right] {
                     guard let part = ListeningPassage.find(l, hand: hand, within: 1...l.bars) else { continue }

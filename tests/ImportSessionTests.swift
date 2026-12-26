@@ -2,6 +2,8 @@ import Foundation
 
 extension TestHarness {
     @MainActor static func checkReviewNavigation(_ root: URL) throws {
+        try checkJoinedReview()
+        try checkCurrentFindings(root.appendingPathComponent("Corrections"))
         let m = Studio()
         m.audio.disabled = true
         m.startSession(dataAt: root, hardware: false)
@@ -637,5 +639,162 @@ extension TestHarness {
         print("PASS edit and undo overlapping ties on two chord notes")
         print("PASS large two-hand chord, ledger labels, pickups, practice timing and pedal selections")
         print("PASS import, proofread, confirmation undo, rescan as copy, grace playback and performance scoring")
+    }
+}
+
+extension TestHarness {
+    @MainActor static func checkJoinedReview() throws {
+        var intro = Lesson(title: "first", caption: "", tempo: 90, targets: [])
+        intro.engraved = [
+            StaffNote(beat: 0, key: Target(60, 0, 4), hand: .right),
+            StaffNote(beat: 4, key: Target(63, 0, 4), hand: .right),
+        ]
+        intro.barCount = 2
+        intro.checkBars = [2]
+        intro.reviewReasons = [2: "原谱位置"]
+        let fragment = """
+            <score-partwise><part id="p"><measure number="1">
+            <attributes><divisions>3</divisions><time><beats>4</beats><beat-type>4</beat-type></time></attributes>
+            <note><pitch><step>C</step><octave>4</octave></pitch><duration>1</duration>
+            <type>eighth</type><time-modification><actual-notes>6</actual-notes><normal-notes>4</normal-notes></time-modification>
+            </note><forward><duration>11</duration></forward>
+            <barline location="right"><repeat direction="backward"/></barline>
+            </measure></part></score-partwise>
+            """
+        var last = try ScoreCodec.musicXML(Data(fragment.utf8), title: "second", optical: true)
+        check(
+            last.checkBars == [1] && last.reviewReasons?[1]?.contains("连音") == true,
+            "unresolved group has a specific reason")
+        last.checkBars.append(1)
+        var joined = try Recognition.joinOpticalParts([intro, last, last])
+        check(
+            joined.sourcePages == [1, 3, 4] && joined.navigation?.map(\.bar) == [3, 4],
+            "source offsets across three pieces")
+        check(
+            joined.checkBars == [2, 3, 4] && joined.reviewReasons?[1] == nil && joined.reviewReasons?[2] == "原谱位置",
+            "shift and de-duplicate review addresses without touching the earlier section")
+        for _ in 0..<2 { ScoreAudit.run(&joined) }
+        for bar in [3, 4] {
+            let detail = joined.reviewReasons?[bar] ?? ""
+            check(
+                detail.components(separatedBy: "连音").count == 2 && detail.components(separatedBy: "空了").count == 2,
+                "preserve multiple reasons exactly once after repeated audits")
+        }
+        let f = ImportModel()
+        f.startEdit(joined)
+        for bar in [2, 3, 4] {
+            check(f.bar == bar && f.reviewReason(bar) == joined.reviewReasons?[bar], "next issue across movements")
+            f.confirmBar()
+        }
+        check(
+            f.draft.checkBars.isEmpty && f.draft.reviewReasons == nil && f.nextReview == nil, "review queue cleared")
+        check(
+            !f.issues.contains { $0.contains("请核对第") || $0.contains("连音") },
+            "no stale numbered warnings after confirmation")
+        let copy = try JSONDecoder().decode(Lesson.self, from: JSONEncoder().encode(f.draft))
+        f.startEdit(copy)
+        f.jump(3)
+        f.reopenBar()
+        check(
+            f.draft.checkBars == [3] && f.reviewReason(3) == joined.reviewReasons?[3], "all evidence survives reopen")
+        f.undo()
+        check(f.draft.checkBars.isEmpty && f.draft.reviewReasons == nil, "undo a reopened review")
+        print("PASS merged review reasons, per-piece offsets, navigation, confirmation, reopen and undo")
+    }
+}
+
+extension TestHarness {
+    @MainActor static func checkCurrentFindings(_ root: URL) throws {
+        func scanned(_ expected: Int) -> Lesson {
+            var l = Lesson(title: "current evidence", caption: "", tempo: 90, targets: [])
+            l.referenceID = UUID().uuidString
+            l.barCount = 1
+            l.engraved = [StaffNote(beat: 0, key: Target(60, 0, 3), hand: .right)]
+            let measure = SourceMeasure(
+                bar: 1, left: 0.1, right: 0.9,
+                slots: [SourceSlot(beat: 0, x: 0.1)], opticalHeads: expected)
+            l.systems = [
+                SourceLine(
+                    page: 1, top: 0.1, bottom: 0.5, staffTop: 0.2, staffBottom: 0.4,
+                    left: 0.1, right: 0.9, aspect: 0.8, measures: [measure])
+            ]
+            ScoreAudit.run(&l)
+            return l
+        }
+        let f = ImportModel()
+        let original = scanned(2)
+        let gap = scanned(1).reviewReasons![1]!
+        let count = "图像识别到 2 个符头，电子谱有 1 个，请核对和弦和时值"
+        let other = "右手末音已收在小节线内，请核对符尾"
+        check(original.reviewReasons?[1] == gap + "。" + count, "scan: independent time and head counts")
+        for findings in [[gap], [gap, count], [count, gap], [other, gap, count], [gap, other, count]] {
+            var base = findings.count == 1 ? scanned(1) : original
+            base.reviewReasons = [1: findings.joined(separator: "。")]
+            f.startEdit(base)
+            f.modify(length: 4)
+            let aligned = f.reviewReason(1)
+            let remaining = findings.filter { $0 != gap }
+            check(
+                f.draft.checkBars == [1] && f.timingIssue == nil
+                    && (remaining.isEmpty ? aligned.contains("对照原谱确认") : aligned == remaining.joined(separator: "。")),
+                "remove the old gap at any position, retain all other evidence once")
+            f.modify(length: 2)
+            let two = f.reviewReason(1).components(separatedBy: "。")
+            check(
+                f.draft.checkBars == [1] && two.count == remaining.count + 1 && Set(two).isSuperset(of: remaining)
+                    && two.filter { $0.contains("空了 2 拍") }.count == 1 && !two.contains(gap), "only the current gap")
+            f.modify(length: 3)
+            let back = f.reviewReason(1).components(separatedBy: "。")
+            check(Set(back) == Set(findings) && back.count == findings.count, "no duplicate on returning to original")
+            f.undo()
+            f.undo()
+            check(f.reviewReason(1) == aligned && f.selected?.length == 4, "undo restores current findings")
+            f.confirmBar()
+            check(f.draft.checkBars.isEmpty && f.draft.confirmedReviews?[1] == aligned, "confirm current state once")
+            f.startEdit(try JSONDecoder().decode(Lesson.self, from: JSONEncoder().encode(f.draft)))
+            f.reopenBar()
+            check(f.reviewReason(1) == aligned && f.draft.checkBars == [1], "manual reopen after decoding")
+        }
+        f.startEdit(original)
+        f.insert()
+        let fixed = f.reviewReason(1)
+        check(
+            f.draft.parts.count == 2 && f.timingIssue == nil && f.draft.checkBars == [1]
+                && !fixed.contains("空了") && !fixed.contains("电子谱有") && fixed.contains("对照原谱确认"),
+            "adding the missing attack resolves both counts but still requires confirmation")
+        f.undo()
+        check(f.draft.reviewReasons == original.reviewReasons && f.draft.parts == original.parts, "undo insertion")
+        f.insert()
+        f.confirmBar()
+        let studio = Studio()
+        studio.audio.disabled = true
+        studio.startSession(dataAt: root, hardware: false)
+        try studio.storeScore(f.draft, source: nil)
+        studio.shutdown()
+        let next = Studio()
+        next.audio.disabled = true
+        next.startSession(dataAt: root, hardware: false)
+        defer { next.shutdown() }
+        next.intake.requestEdit(next.lesson, next, at: 1)
+        next.intake.reopenBar()
+        check(
+            next.intake.draft.checkBars == [1] && next.intake.reviewReason(1) == fixed,
+            "real library round trip keeps the corrected reason on reopening")
+        f.startEdit(original)
+        f.modify(length: 4)
+        f.insert()
+        check(f.draft.parts.count == 2 && !f.reviewReason(1).contains("电子谱有"), "chord fixes count alone")
+        f.insert()
+        check(
+            f.reviewReason(1).contains("电子谱有 3 个") && !f.reviewReason(1).contains("电子谱有 1 个"),
+            "new head count replaces the old one even if timing is unchanged")
+        var old = f.draft
+        old.reviewReasons = [1: gap + "。" + other + "。" + count + "。" + gap]
+        f.startEdit(old)
+        check(
+            f.reviewReason(1).contains(other) && !f.reviewReason(1).contains("空了")
+                && f.reviewReason(1).contains("电子谱有 3 个"),
+            "refresh legacy compound findings without losing static ones")
+        print("PASS current gaps and optical counts, 3→4→2, corrections, undo, confirmation, library and reopen")
     }
 }

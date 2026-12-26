@@ -1,5 +1,7 @@
 import CoreGraphics
+import CoreText
 import Foundation
+import PDFKit
 
 /// Synthetic ink, generated independently of the PDF/music-font parser.
 enum RasterTests {
@@ -132,6 +134,7 @@ enum RasterTests {
         return c.makeImage()!
     }
     static func run() throws {
+        try testTextOverlap()
         try testAnnotations()
         for s in [14, 20, 26] {
             for ink in [Ink.whole, .empty, .rest, .filled, .half, .accidental, .wide] {
@@ -528,5 +531,73 @@ enum RasterTests {
             }
         }
         print("PASS 27 overlapping tie/phrase and 9 true rest, tie and blank cases")
+    }
+}
+
+extension RasterTests {
+    static func testTextOverlap() throws {
+        let bytes = NSMutableData()
+        var crop = CGRect(x: 0, y: 0, width: 360, height: 200)
+        guard let sink = CGDataConsumer(data: bytes), let pdf = CGContext(consumer: sink, mediaBox: &crop, nil) else {
+            throw ScoreFailure("text overlay PDF")
+        }
+        pdf.beginPDFPage(nil)
+        let font = CTFontCreateWithName("Helvetica" as CFString, 16, nil)
+        let word = NSAttributedString(string: "music", attributes: [.font: font])
+        pdf.textPosition = .init(x: 40, y: 110)
+        CTLineDraw(CTLineCreateWithAttributedString(word), pdf)
+        pdf.endPDFPage()
+        pdf.closePDF()
+        guard let doc = PDFDocument(data: bytes as Data), let page = doc.page(at: 0),
+            page.numberOfCharacters >= 5
+        else { throw ScoreFailure("selectable synthetic text") }
+        let line = page.characterBounds(at: 1).union(page.characterBounds(at: 2))
+        func item(_ ink: CGRect, _ sign: ScoreSign = .marcato) -> OpticalTouch {
+            let area = CGRect(
+                x: ink.minX / crop.width, y: 1 - ink.maxY / crop.height, width: ink.width / crop.width,
+                height: ink.height / crop.height)
+            return .init(
+                page: 2, bar: 1, sign: sign, rect: area, step: .init(width: 8 / crop.width, height: 8 / crop.height))
+        }
+        let overlap = item(line)
+        let actual = item(line.offsetBy(dx: 0, dy: 40))
+        let one = item(page.characterBounds(at: 1).insetBy(dx: 1, dy: 1))
+        guard overlap.covered(by: page), !actual.covered(by: page), !one.covered(by: page) else {
+            throw ScoreFailure("distinguish multiple letters from one nearby character")
+        }
+        var lesson = Lesson(title: "ink", caption: "", tempo: 80, targets: [])
+        var n = StaffNote(beat: 0, key: Target(60, 0, 1), hand: .right)
+        n.anchor = SourceAnchor(page: 2, x: overlap.rect.midX, y: overlap.rect.midY + 0.15, span: 0.025)
+        n.changeSymbols { $0.signs = [.marcato, .tenuto] }
+        func checked(_ marks: [OpticalTouch], _ notes: [StaffNote], hasText: Bool = true) -> Lesson {
+            var l = lesson
+            l.engraved = notes
+            OpticalTouch.filter(marks, from: &l) { $0 == 2 && hasText ? page : nil }
+            return l
+        }
+        lesson.barCount = 1
+        let clean = checked([overlap], [n])
+        precondition(clean.parts.first?.signs == [.tenuto] && clean.warnings.count == 1)
+        precondition(clean.checkBars.isEmpty && clean.reviewReasons == nil)
+        precondition(!clean.warnings[0].contains("第") && !clean.warnings[0].contains("核对"))
+        precondition(checked([overlap], [n], hasText: false).parts == [n])
+        precondition(checked([actual], [n]).parts == [n])
+        precondition(checked([overlap, actual], [n]).parts == [n])
+        var sibling = n
+        sibling.hand = .left
+        precondition(checked([overlap], [n, sibling]).parts.allSatisfy { $0.signs.contains(.marcato) })
+        lesson.checkBars = [1]
+        lesson.reviewReasons = [1: "原有时值问题"]
+        var disputed = checked([overlap], [n, sibling])
+        OpticalTouch.filter([overlap], from: &disputed) { _ in page }
+        precondition(disputed.checkBars == [1] && disputed.warnings.isEmpty)
+        let detail = disputed.reviewReasons?[1] ?? ""
+        precondition(detail.hasPrefix("原有时值问题。") && detail.components(separatedBy: "文字与奏法").count == 2)
+        precondition(disputed.parts.allSatisfy { $0.signs.contains(.marcato) })
+        sibling.anchor = nil
+        precondition(checked([overlap], [sibling]).parts == [sibling])
+        page.rotation = 90
+        precondition(!overlap.covered(by: page))
+        print("PASS lyric overlap, isolated marks, same-chord signs, ambiguous anchors, no text and rotation")
     }
 }

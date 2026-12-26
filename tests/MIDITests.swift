@@ -133,6 +133,31 @@ import Foundation
         let midi = MIDIFile.performance(recorded)
         precondition(midi.range(of: Data([0x95, 48, 72])) != nil && midi.range(of: Data([0x95, 60, 94])) != nil)
         precondition(midi.range(of: Data([0xb5, 64, 127])) != nil && midi.range(of: Data([0xb5, 64, 0])) != nil)
+
+        // Leave the lesson between the attack and the release from the same private endpoint.
+        func send(_ packet: [UInt32]) {
+            let expected = events.count + packet.count
+            var batch = MIDIEventList()
+            let head = MIDIEventListInit(&batch, ._1_0)
+            _ = MIDIEventListAdd(
+                &batch, MemoryLayout<MIDIEventList>.size, head, mach_absolute_time(), packet.count, packet)
+            precondition(MIDIReceivedEventList(src, &batch) == noErr)
+            let limit = Date(timeIntervalSinceNow: 1.5)
+            while events.count < expected && Date() < limit {
+                RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.025))
+            }
+            precondition(events.count == expected)
+        }
+        model.studyHarmony()
+        model.harmonyPlayer.play(HarmonyExercise(key: HarmonyExercise.cMajor).pair(for: 1), on: model)
+        precondition(model.harmonyPlayer.index == 1)
+        send(pairs)
+        precondition(model.testKeys == [48, 60] && !model.pedalDown && model.harmonyPlayer.index == nil)
+        model.leaveHarmony()
+        send(off)
+        precondition(!model.live && model.testKeys.isEmpty && !model.pedalDown && model.held.isEmpty)
+        precondition(model.saved.map(\.id) == [recorded.id] && model.hits.map(\.id) == recorded.hits.map(\.id))
+        print("PASS private MIDI chord audition, late releases and pedal leave the take untouched")
         model.shutdown()
         let reopened = Studio()
         reopened.audio.disabled = true

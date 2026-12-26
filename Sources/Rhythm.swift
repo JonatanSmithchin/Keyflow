@@ -31,6 +31,12 @@ struct TupletRatio: Hashable, Codable {
     }
     var valid: Bool { (1...64).contains(actual) && (1...64).contains(normal) }
     var label: String { "\(actual):\(normal)" }
+    /// A two-note roll contributes a 2:1 timing factor. Retain any
+    /// independent tuplet, including its unreduced printed grouping.
+    var withoutTremolo: TupletRatio? {
+        let scale = actual.isMultiple(of: 2) ? TupletRatio(actual / 2, normal) : TupletRatio(actual, 2 * normal)
+        return scale.valid && scale.actual != scale.normal ? scale : nil
+    }
 }
 
 enum NoteUnit: String, Codable, CaseIterable {

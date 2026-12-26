@@ -142,7 +142,8 @@ final class PianoSound {
 
 enum Panel {
     case rhythm, device, microphone, settings, report, lessons, help, importing, range
-    case tonality, takeTonality
+    case takeTonality
+    case harmony
 }
 enum GuideStyle: String, CaseIterable, Codable {
     case off = "仅乐器"
@@ -154,6 +155,8 @@ enum ScoreStyle: String, CaseIterable, Codable {
     case original = "原谱"
     case number = "简谱"
     case roll = "落键"
+    case tonality = "调性分析"
+    var usesScoreRows: Bool { self != .roll && self != .tonality }
 }
 
 @MainActor final class Studio: ObservableObject {
@@ -165,10 +168,46 @@ enum ScoreStyle: String, CaseIterable, Codable {
     @Published var page = Page.pulse
     @Published var mode = SessionMode.example
     private(set) var tonalitySession = UUID()
+    let harmonyPlayer = HarmonyPlayer()
+    private(set) var harmonyContext: HarmonyContext?
+    // Keep the underlying practice page, cursor, take and saved preferences intact.
+    @Published private(set) var studyingHarmony = false
+    private var returnToReport = false
+    var harmonyActive: Bool { panel == .harmony || (studyingHarmony && panel == nil) }
+    var canStudyHarmony: Bool { !live && !mic.enabled && !mic.armed && !closing }
+
+    func studyHarmony() {
+        guard canStudyHarmony, !studyingHarmony, panel == nil else { return }
+        if playing { stopReplay() }
+        returnToReport = panel == .report
+        if returnToReport { panel = nil }
+        guard panel == nil else { return }
+        audio.silence()
+        pedalDown = false
+        studyingHarmony = true
+    }
+
+    func leaveHarmony() {
+        guard studyingHarmony else { return }
+        clearHarmonyInput()
+        studyingHarmony = false
+        if returnToReport && mode == .review { panel = .report }
+        returnToReport = false
+    }
+
+    func openHarmony(_ context: HarmonyContext) {
+        guard canStudyHarmony, !studyingHarmony else { return }
+        harmonyContext = context
+        open(.harmony)
+        audio.silence()
+        pedalDown = false
+    }
     @Published var panel: Panel? {
         didSet {
             // A close and reopen can be coalesced into one SwiftUI update.
-            if panel == .tonality || panel == .takeTonality { tonalitySession = UUID() }
+            if panel == .takeTonality { tonalitySession = UUID() }
+            if oldValue == .harmony || (studyingHarmony && oldValue == nil && panel != nil) { clearHarmonyInput() }
+            if oldValue == .harmony && panel != .harmony { harmonyContext = nil }
             if panel == .report && pageOffset == nil { focusReview() }
             if panel == .microphone { micChoices = singleNotePassages() }
             if mic.enabled && (panel != nil || (oldValue == .microphone && !mic.armed)) {
@@ -214,6 +253,7 @@ enum ScoreStyle: String, CaseIterable, Codable {
     }
     @Published var calibrating = false
     @Published var testKeys = Set<Int>()
+    var harmonyTouches: [HarmonyInput: Set<Int>] = [:]
     @Published var output = OutputDevice(name: "Mac 系统输出", wireless: false)
     @Published var channel = 0
     @Published var correction = 0
@@ -328,7 +368,7 @@ enum ScoreStyle: String, CaseIterable, Codable {
     var visibleRows = 2
     func setViewport(_ size: Int) { visibleRows = size }
     func turnRows(_ delta: Int) {
-        guard page == .score, style != .roll, panel == nil else { return }
+        guard page == .score, style.usesScoreRows, panel == nil, !studyingHarmony else { return }
         if style == .original, let rows = lesson.systems, !rows.isEmpty {
             let line = rows.firstIndex(where: { $0.contains(nowBar) }) ?? 0
             let top = max(0, line - (visibleRows >= 3 ? 1 : 0))
@@ -450,7 +490,7 @@ enum ScoreStyle: String, CaseIterable, Codable {
             partKey = key
             partMemo = lesson.parts
             scoreCurves = lesson.curves()
-            playableMemo = lesson.measured(lesson.playable(.both))
+            playableMemo = lesson.playable(.both, expandRolls: true)
             handMemo.removeAll()
             let meter = lesson.meter
             printed = Dictionary(grouping: partMemo, by: { Int($0.beat) / meter })
@@ -475,7 +515,9 @@ enum ScoreStyle: String, CaseIterable, Codable {
         }
         return stepMemo
     }
+    private(set) var scoreRevision = UUID()
     func invalidateScore() {
+        scoreRevision = UUID()
         stepKey = ""
         partKey = ""
     }
@@ -690,6 +732,7 @@ enum ScoreStyle: String, CaseIterable, Codable {
         progress = 0
     }
     func reset(_ showExample: Bool = false) {
+        leaveHarmony()
         halt()
         selectedID = nil
         pageOffset = nil
@@ -711,6 +754,7 @@ enum ScoreStyle: String, CaseIterable, Codable {
         if page == .score { follower.positions = steps[targetStart..<targetEnd].map { lesson.musicalBeat($0.beat) } }
     }
     func navigate(_ newPage: Page) {
+        leaveHarmony()
         if page == newPage { return }
         endListening()
         if live { finish(report: false) }
@@ -758,7 +802,7 @@ enum ScoreStyle: String, CaseIterable, Codable {
     func keyDown(
         _ p: Int, at hostTime: Double? = nil, velocity: Int? = nil, channel: Int? = nil, acoustic: Bool = false
     ) {
-        guard acoustic == mic.armed else { return }
+        guard acoustic == mic.armed, !studyingHarmony else { return }
         guard panel == nil, page != .history, !held.contains(p) else { return }
         if page == .score && targetStart >= targetEnd { return }
         let time = hostTime ?? now
@@ -928,6 +972,7 @@ enum ScoreStyle: String, CaseIterable, Codable {
         panel = .report
     }
     func replay(demo: Bool = false, back: Bool = false, output: PianoSound? = nil, onEnd: (() -> Void)? = nil) {
+        guard !studyingHarmony else { return }
         endListening()
         if playing {
             stopReplay()
@@ -958,8 +1003,8 @@ enum ScoreStyle: String, CaseIterable, Codable {
             var group = targetStart
             // A unison is a single target for both hands, but each
             // individual staff still owns its part when heard alone.
-            let source = demonstrationNotes
-            for event in route.attacks(lesson, notes: source) {
+            let performed: Hand = playOther ? .both : hands
+            for event in route.attacks(lesson, hand: performed) {
                 let key = event.note
                 if group < limit && list[group].beat > key.beat { group = targetStart }
                 while group + 1 < limit && list[group + 1].beat <= key.beat { group += 1 }
@@ -967,7 +1012,8 @@ enum ScoreStyle: String, CaseIterable, Codable {
                     Hit(
                         pitch: event.pitch, time: event.at * beat, duration: event.held(forMIDI: false) * beat,
                         beat: key.beat, group: group, slotLength: key.length, beatSeconds: beat,
-                        hand: key.hand, grace: event.grace))
+                        hand: key.hand, velocity: event.velocity(key.hand == .left && hands == .both ? 66 : 85),
+                        grace: event.grace))
             }
             events.sort { $0.time < $1.time }
             demoPedals = route.pedals(lesson, seconds: beat)

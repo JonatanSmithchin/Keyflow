@@ -91,9 +91,9 @@ extension GrandStaff {
             g.line(start.x, start.y + dy, end.x, end.y + dy, ink, max(0.8, gap * 0.61))
         }
     }
-    func drawTuplets(_ g: inout GraphicsContext, _ map: LineMap, _ hand: Hand, _ beams: [Int: BeamLayout]) {
+    func drawTuplets(_ g: inout GraphicsContext, _ map: LineMap, _ groups: [TupletLayout]) {
         let s = map.spacing
-        for group in TupletLayout.groups(map, hand: hand, beams: beams) {
+        for group in groups {
             let x = (group.x0 + group.x1) / 2
             let y = group.y
             let hook = (group.above ? 1.0 : -1.0) * s * 0.62
@@ -210,13 +210,26 @@ extension GrandStaff {
         let dir = up ? 1.0 : -1.0
         let signs = note.signs
         var shortY = y + dir * s * (map.level(note) % 2 == 0 ? 1.5 : 1)
-        if signs.contains(.staccato) {
+        if signs.contains(.staccatissimo) {
+            var wedge = Path()
+            wedge.move(to: .init(x: x - s * 0.28, y: shortY + dir * s * 0.45))
+            wedge.addLine(to: .init(x: x + s * 0.28, y: shortY + dir * s * 0.45))
+            wedge.addLine(to: .init(x: x, y: shortY - dir * s * 0.42))
+            wedge.closeSubpath()
+            g.fill(wedge, with: .color(ink))
+            shortY += dir * s * 0.88
+        }
+        if signs.contains(.staccato) || signs.contains(.detachedLegato) {
             g.dot(x, shortY, max(1, s * 0.17), ink)
             shortY += dir * s * 0.55
         }
-        if signs.contains(.tenuto) {
+        if signs.contains(.tenuto) || signs.contains(.detachedLegato) {
             g.line(x - s * 0.59, shortY, x + s * 0.59, shortY, ink, max(0.9, s * 0.15))
             shortY += dir * s * 0.55
+        }
+        if signs.contains(.marcato) {
+            g.line(x - s * 0.48, shortY - dir * s * 0.36, x, shortY + dir * s * 0.54, ink, max(1, 0.17 * s))
+            g.line(x, shortY + dir * s * 0.54, x + s * 0.48, shortY - dir * s * 0.36, ink, max(1, 0.19 * s))
         }
         if signs.contains(.accent) {
             g.line(x - s * 0.62, shortY - s * 0.3, x + s * 0.62, shortY, ink, max(0.98, s * 0.15))
@@ -376,11 +389,13 @@ extension GrandStaff {
             g.fill(path, with: .color(Ink.text))
         }
         if hand == .left {
-            for mark in map.pedals {
-                let down = mark.kind == .start || mark.kind == .resume || mark.kind == .sostenuto
-                let x = mark.beat >= map.end ? end - s : map.x(mark.beat)
+            for (beat, signs) in Dictionary(grouping: map.pedals, by: \.beat) {
+                let down = signs.contains { $0.kind == .start || $0.kind == .resume || $0.kind == .sostenuto }
+                let up = signs.contains { $0.kind == .stop || $0.kind == .discontinue }
+                let change = (up && down) || signs.contains { $0.kind == .change }
+                let x = beat >= map.end ? end - s : map.x(beat)
                 g.label(
-                    down ? "Ped." : mark.kind == .change ? "↥" : "✳", x: x, y: map.height - 0.82 * s,
+                    change ? "↥" : down ? "Ped." : "✳", x: x, y: map.height - 0.82 * s,
                     size: max(8, s * 1.28), color: Ink.text, weight: .semibold)
             }
         }

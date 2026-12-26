@@ -186,6 +186,22 @@ extension TestHarness {
             let t = Int((e.time / sec * 10080).rounded())
             check(seen.insert("\(t)-\(e.pitch)").inserted, "no duplicate key at tick \(t)")
         }
+        // The upper voice of the lower staff shares four accented
+        // quarter notes with the accompaniment in each of these bars.
+        for bar in [45, 53, 65, 77] {
+            for beat in 0..<4 {
+                let t = Double((bar - 1) * 4 + beat)
+                let notes = score.parts.filter { $0.hand == .left && $0.beat == t }
+                let played = player.events.filter { $0.hand == .left && abs($0.time - t * sec) < 1e-9 }
+                check(
+                    notes.count == 2 && Set(notes.map(\.voice)).count == 2 && Set(notes.map(\.pitch)).count == 1
+                        && notes.contains { $0.signs.contains(.accent) }, "independent voices at a single key")
+                check(
+                    played.count == 1 && played.first?.velocity == 82
+                        && abs((played.first?.duration ?? 0) - 0.94 * sec) < 1e-8,
+                    "keep the accent and the full quarter-note articulation")
+            }
+        }
         for b in 0..<138 {
             check(abs(player.barTimes[b] - Double(b * 4) * sec) < 1e-9, "absolute bar time")
             player.dragPlayback(to: Double(b * 4) * sec)
@@ -219,5 +235,95 @@ extension TestHarness {
             check(expected.sorted() == actual.sorted(), "MIDI preserves every onset by hand \(h)")
         }
         print("PASS \(expected) piano attacks, 138 bar seeks, three signatures and both MIDI tracks")
+    }
+}
+
+extension TestHarness {
+    /// A second edition, 2/4 with an anacrusis and split measures at the
+    /// repeats. Count the printed bars directly; do not use route generation
+    /// to derive the expected clock or MIDI note sequence.
+    @MainActor static func checkNavigationScore(_ path: String) async throws {
+        let url = URL(fileURLWithPath: path)
+        let pages = try Recognition.inspect(url)
+        check(pages == 5, "five-page navigation reference")
+        var l = try await Recognition.read(url, options: .init(first: 1, last: pages))
+        check(l.sane && l.meter == 2 && l.denominator == 4 && l.bars == 138, "2/4 navigation reference")
+        check(
+            l.parts.count == 1424 && l.parts.flatMap(\.graces).count == 189 && l.restMarks.count == 30,
+            "main, grace and silent events on the page")
+        check(l.sourceTempo == TempoMark(source: .pdf, value: 130) && l.tempo == 130, "quarter-note tempo from PDF")
+        let ends = [9, 26, 35, 44, 61, 70, 79, 97, 106]
+        let starts = [10, 27, 36, 45, 62, 71, 80, 98]
+        let signs = l.navigation ?? []
+        check(
+            signs.count == 17 && signs.filter { $0.kind == .forward }.map(\.bar) == starts
+                && signs.filter { $0.kind == .backward }.map(\.bar) == ends,
+            "printed repeat signs including line breaks")
+        let short = Set(starts + ends + [1, 90, 91])
+        check(
+            (l.shortBars ?? []).map(\.bar) == short.sorted()
+                && (l.shortBars ?? [])
+                    .allSatisfy {
+                        $0.beats == 1 && $0.pickup == ($0.bar == 1)
+                    },
+            "pickup and nineteen partial bars")
+        check(l.playOrder == nil && PlaybackRoute(l).visits.map(\.bar) == Array(1...138), "linear until confirmed")
+        let xml = try ScoreCodec.musicXML(ScoreCodec.write(l), title: "navigation")
+        check(
+            xml.navigation == l.navigation && xml.suggestedOrder == l.suggestedOrder && xml.playOrder == nil,
+            "XML keeps navigation evidence and defaults to one pass")
+        var expected = [Int]()
+        for (a, b) in zip([1] + starts, ends) {
+            for _ in 1...2 { expected.append(contentsOf: a...b) }
+        }
+        expected.append(contentsOf: 107...138)
+        l.playOrder = l.suggestedOrder
+        let route = PlaybackRoute(l)
+        check(
+            route.custom && route.visits.map(\.bar) == expected && expected.count == 244,
+            "exact finite repeat sequence")
+        check(PlaybackRoute(l, range: BarRun(9, 10)).visits.map(\.bar) == [9, 10], "review never loops implicitly")
+        let player = Studio()
+        player.audio.disabled = true
+        player.navigate(.score)
+        player.imported = [l]
+        player.choose(Lesson.library.count)
+        player.tempo = 131
+        player.replay(demo: true)
+        player.togglePause()
+        let sec = 60.0 / 131
+        let written = Dictionary(grouping: l.parts, by: { Int($0.beat) / 2 + 1 })
+        var attacks = [Hand: [String]]()
+        func key(_ t: Double, _ p: Int) -> String { "\(Int((t * 10080).rounded()))-\(p)" }
+        var time = 0.0
+        for (i, bar) in expected.enumerated() {
+            let seconds = sec * time
+            check(route.visits[i].at == time && abs(player.barTimes[i] - seconds) < 1e-8, "visit clock \(i)")
+            player.seek(to: seconds)
+            check(player.nowBar == bar && player.playbackVisit == i, "highlight after jump \(i)")
+            let base = Double(2 * (bar - 1) + (bar == 1 ? 1 : 0))
+            for n in written[bar] ?? [] {
+                for f in n.fragments(n.length) {
+                    attacks[n.hand, default: []].append(key(time + (n.beat - base) + f.offset, f.pitch))
+                }
+            }
+            time += short.contains(bar) ? 1 : 2
+        }
+        check(time == 448 && route.duration == time && abs(player.until - sec * time) < 1e-8, "no extra silent beats")
+        let midi = try MIDIFile.read(MIDIFile.score(l), title: "navigation")
+        for h in [Hand.left, .right] {
+            let required = (attacks[h] ?? []).sorted()
+            let actual = midi.parts.filter { $0.hand == h }.map { key($0.beat, $0.pitch) }.sorted()
+            check(
+                actual == required,
+                "every repeated MIDI attack in \(h) including grace notes, \(actual.count) / \(required.count)")
+        }
+        let played = player.events.map { key($0.time / sec, $0.pitch) }
+        let target = Set(attacks.values.flatMap { $0 })
+        check(
+            Set(played) == target && played.count == target.count,
+            "full demonstration without missing or duplicate attacks")
+        player.stopReplay()
+        print("PASS navigation PDF, 17 signs, 244 visits, 448 beats, \(played.count) attacks and both MIDI tracks")
     }
 }

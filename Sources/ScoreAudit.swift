@@ -4,6 +4,55 @@ import Foundation
 /// Structural checks run on every scan. A bar that passes these checks may
 /// still contain a wrong pitch, so the UI never reports a confidence percent.
 enum ScoreAudit {
+    /// All independent findings in a bar share one review entry. Keep
+    /// their order stable if another pass confirms the same problem.
+    static func add(_ text: String, at bar: Int, to reasons: inout [Int: String]) {
+        var pieces = (reasons[bar] ?? "").split(separator: "。").map(String.init)
+        for next in text.split(separator: "。").map(String.init) where !pieces.contains(next) { pieces.append(next) }
+        if !pieces.isEmpty { reasons[bar] = pieces.joined(separator: "。") }
+    }
+
+    /// These two checks describe the current score. A human still needs
+    /// to sign off when both clear. Other findings are independent evidence.
+    struct Findings: Equatable {
+        var timing: String?
+        var heads: String?
+        var comparedHeads = false
+        static let aligned = "本节时值已对齐，请对照原谱确认"
+
+        /// Older libraries store sentences, sometimes several obsolete
+        /// versions of the same check. Match only complete generated fields.
+        private static func oldTiming(_ text: String) -> Bool {
+            let number = #"[0-9./ 又]+"#
+            let issue = #"(?:左手|右手)(?:第 \#(number) 拍起空了 \#(number) 拍，请核对音符或休止|时值超出小节 \#(number) 拍)"#
+            return text.range(of: #"^\#(issue)(?:，\#(issue))?$"#, options: .regularExpression) != nil
+        }
+        func updating(_ reason: String?, after before: Findings? = nil) -> String {
+            var result = [String]()
+            func append(_ value: String?) {
+                if let value, !result.contains(value) { result.append(value) }
+            }
+            for text in (reason ?? "").split(separator: "。").map(String.init) {
+                if text == Self.aligned { continue }
+                if text == before?.timing || text == timing || Self.oldTiming(text) {
+                    append(timing)
+                } else if comparedHeads
+                    && (text == before?.heads || text == heads
+                        || text.range(of: #"^图像识别到 \d+ 个符头，电子谱有 \d+ 个，请核对和弦和时值$"#, options: .regularExpression) != nil)
+                {
+                    append(heads)
+                } else {
+                    append(text)
+                }
+            }
+            if let before {
+                if timing != before.timing { append(timing) }
+                if heads != before.heads { append(heads) }
+            }
+            return result.isEmpty ? Self.aligned : result.joined(separator: "。")
+        }
+    }
+
     struct Bar {
         var notes: [StaffNote] = []
         var rests: [RestMark] = []
@@ -37,6 +86,17 @@ enum ScoreAudit {
             if time < to - 0.003 { return gap(time, to) }
             return nil
         }
+        func findings(_ hands: [Hand], from start: Double, to end: Double, origin: Double, expected: Int?) -> Findings
+        {
+            let gaps = hands.compactMap { issue($0, from: start, to: end, origin: origin) }
+            var result = Findings(timing: gaps.isEmpty ? nil : gaps.joined(separator: "，"))
+            if let expected {
+                result.comparedHeads = true
+                let actual = notes.reduce(0) { $0 + 1 + $1.graces.count }
+                if actual != expected { result.heads = "图像识别到 \(expected) 个符头，电子谱有 \(actual) 个，请核对和弦和时值" }
+            }
+            return result
+        }
         var fingerprint: [String] {
             let attacks = notes.map { n in
                 "\(n.hand.rawValue) \(n.pitch) \(n.beat.roundedToTick) \(n.length.roundedToTick) \(n.tieIn) \(n.tieOut) \(n.graces.map(\.pitch))"
@@ -66,7 +126,7 @@ enum ScoreAudit {
             let available = remaining(n.beat)
             if n.length > available + 0.002 {
                 notes[i].key = Target(n.pitch, n.finger, available.roundedToTick)
-                reasons[Int(n.beat) / l.meter + 1] = n.hand.rawValue + "末音已收在小节线内，请核对符尾"
+                add(n.hand.rawValue + "末音已收在小节线内，请核对符尾", at: Int(n.beat) / l.meter + 1, to: &reasons)
             }
         }
         l.engraved = notes
@@ -76,7 +136,7 @@ enum ScoreAudit {
             if r.length > available + 0.002 {
                 let bar = Int(r.beat) / l.meter + 1
                 l.restMarks[i].length = available.roundedToTick
-                reasons[bar] = r.hand.rawValue + "休止跨过小节线，请核对时值"
+                add(r.hand.rawValue + "休止跨过小节线，请核对时值", at: bar, to: &reasons)
                 if notes.contains(where: { $0.hand == r.hand && abs($0.beat - r.beat) < 0.001 && $0.voice != r.voice }
                 ) {
                     l.restMarks[i].hidden = true
@@ -85,31 +145,42 @@ enum ScoreAudit {
         }
         l.reviewReasons = reasons.isEmpty ? nil : reasons
     }
-    static func run(_ l: inout Lesson) {
+    /// Recompute only stored fields when opening an existing draft. This
+    /// must neither create a new review nor revoke an explicit confirmation.
+    static func refresh(_ l: inout Lesson, opening: Bool) {
+        if opening && (l.systems == nil || (l.reviewReasons == nil && l.confirmedReviews == nil)) { return }
         let map = bars(l)
         let unit = Double(l.meter)
-        var reasons = l.reviewReasons ?? [:]
         let hands = l.validHands.filter { $0 != .both }
         let partial = l.shortBars ?? []
+        var heads = [Int: Int]()
+        for line in l.systems ?? [] {
+            for m in line.measures { heads[m.bar] = m.opticalHeads }
+        }
+        var reasons = l.reviewReasons ?? [:]
         for i in 1...l.bars {
+            if opening && reasons[i] == nil && l.confirmedReviews?[i] == nil { continue }
             let data = map[i] ?? Bar()
-            var start = Double(i - 1) * unit
+            let origin = Double(i - 1) * unit
+            var start = origin
             var end = start + unit
             if let short = partial.first(where: { $0.bar == i }) {
                 if short.pickup { start = end - short.beats } else { end = start + short.beats }
             }
-            let failures = hands.compactMap { data.issue($0, from: start, to: end, origin: Double(i - 1) * unit) }
-            if !failures.isEmpty { reasons[i] = failures.joined(separator: "，") }
-        }
-        for line in l.systems ?? [] {
-            for m in line.measures {
-                guard let expected = m.opticalHeads else { continue }
-                let actual = (map[m.bar]?.notes ?? []).reduce(0) { $0 + 1 + $1.graces.count }
-                if actual != expected {
-                    reasons[m.bar] = "图像识别到 \(expected) 个符头，电子谱有 \(actual) 个，请核对和弦和时值"
-                }
+            let live = data.findings(hands, from: start, to: end, origin: origin, expected: heads[i])
+            if let reason = reasons[i] { reasons[i] = live.updating(reason) }
+            if opening {
+                if let history = l.confirmedReviews?[i] { l.confirmedReviews?[i] = live.updating(history) }
+            } else {
+                if let timing = live.timing { add(timing, at: i, to: &reasons) }
+                if let count = live.heads { add(count, at: i, to: &reasons) }
             }
         }
+        l.reviewReasons = reasons.isEmpty ? nil : reasons
+    }
+    static func run(_ l: inout Lesson) {
+        refresh(&l, opening: false)
+        var reasons = l.reviewReasons ?? [:]
         for bar in l.checkBars where reasons[bar] == nil { reasons[bar] = "请核对时值、谱号与双手分配" }
         // Both sides of an unpaired tie deserve review. A successful link
         // suppresses one attack, a phrase slur never does.
@@ -117,7 +188,7 @@ enum ScoreAudit {
         let starts = Set(arcs.map(\.from))
         let ends = Set(arcs.map(\.to))
         for n in l.parts where (n.tieIn && !ends.contains(n)) || (n.tieOut && !starts.contains(n)) {
-            reasons[1 + Int(n.beat) / l.meter] = "延音线缺少相邻的同音端点"
+            add("延音线缺少相邻的同音端点", at: 1 + Int(n.beat) / l.meter, to: &reasons)
         }
         if let lines = l.systems, lines.flatMap(\.measures).map(\.bar) != Array(1...l.bars) {
             l.systems = nil
@@ -150,7 +221,7 @@ enum ScoreAudit {
         var count = 0
         for i in 1...winner.bars where primary[i]?.fingerprint != alternate[i]?.fingerprint {
             count += 1
-            if reasons[i] == nil { reasons[i] = "两种清晰度下音高、时值或休止不一致" }
+            add("两种清晰度下音高、时值或休止不一致", at: i, to: &reasons)
         }
         winner.reviewReasons = reasons.isEmpty ? nil : reasons
         winner.checkBars = reasons.keys.sorted()
@@ -443,7 +514,7 @@ struct OpticalAudit {
             let pages = status.affected.sorted().map(String.init).joined(separator: "、")
             result.warnings.insert("第 \(pages) 页的谱行或小节线未完全对齐，可能有漏读，请对照原稿。", at: 0)
             var reasons = l.reviewReasons ?? [:]
-            for i in status.suspect { reasons[i] = "原图和识别结果的谱行或小节线不一致" }
+            for i in status.suspect { ScoreAudit.add("原图和识别结果的谱行或小节线不一致", at: i, to: &reasons) }
             result.reviewReasons = reasons.isEmpty ? nil : reasons
             result.checkBars = reasons.keys.sorted()
         } else if retried {

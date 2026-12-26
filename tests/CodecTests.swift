@@ -178,7 +178,47 @@ import Foundation
         precondition(numbers.groups[.right]![0].notes.count == 3)
         print("PASS simultaneous unstemmed chords, independent voices, partial beams and extreme register labels")
     }
+    static func captions() {
+        var hi = StaffNote(beat: 0, key: Target(101, 0, 0.25), hand: .right, voice: 1)
+        let lower = StaffNote(beat: 0, key: Target(89, 0, 0.5), hand: .right, voice: 2)
+        let upper = hi
+        hi.voice = 3
+        let keys = [upper, hi, lower]
+        precondition(keys.distinctLabels.map(\.printedName) == ["F7", "F6"])
+        var lesson = Lesson(title: "registers", caption: "", tempo: 72, targets: [])
+        lesson.engraved = keys
+        lesson.barCount = 1
+        let m = LineMap(
+            lesson: lesson, notes: keys, rests: [], first: 0, count: 1, width: 450, height: 140, staff: true,
+            labels: true)
+        let groups = m.groups[.right]!
+        precondition(groups.count == 3 && groups.flatMap(\.notes).count == 3)
+        precondition(groups.flatMap(m.registerNotes).map(\.printedName) == ["F6", "F7"])
+        for width in [160.0, 330, 530, 720, 920, 1240] {
+            for active in 0..<32 {
+                let names = (0..<32)
+                    .map { i in
+                        StaffCaption(
+                            x: width * (Double(i) + 0.5) / 32, width: i % 3 == 0 ? 23 : 14,
+                            priority: i == active ? 1000 : 10)
+                    }
+                let bounds = 0.0...width
+                let result = StaffCaption.positions(names, within: bounds, reserved: [])
+                precondition(result[active] != nil)
+                let cells = result.map { i, x in (x - names[i].width * 0.5)...(x + names[i].width * 0.5) }
+                    .sorted { $0.lowerBound < $1.lowerBound }
+                precondition(cells.first!.lowerBound >= 0 && cells.last!.upperBound <= width)
+                for (a, b) in zip(cells, cells.dropFirst()) { precondition(a.upperBound + 1 < b.lowerBound) }
+            }
+        }
+        let places = StaffCaption.positions(
+            [.init(x: 50, width: 20, priority: 1000), .init(x: 80, width: 15, priority: 0)],
+            within: 0...120, reserved: [39...60])
+        precondition(places == [1: 80])
+        print("PASS 192 dense caption layouts, simultaneous F6/F7, shared-head labels and reserved symbol space")
+    }
     static func main() throws {
+        captions()
         try rhythmCases()
         layers()
         try graceOwners()

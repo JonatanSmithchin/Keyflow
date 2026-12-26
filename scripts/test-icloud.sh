@@ -13,4 +13,4 @@ if [ ! -d "$library" ]; then
     echo "找不到 iCloud 云盘的乐谱文件夹。"
     exit 2
 fi
-exec ./scripts/test-library.sh --baseline "$ref" --recorded-only "$library" "$@"
+exec ./scripts/test-library.sh --baseline "$ref" --v07-accents --recorded-only "$library" "$@"

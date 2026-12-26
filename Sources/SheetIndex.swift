@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import PDFKit
 
 /// Audiveris stores a second, spatial representation alongside MusicXML.
 /// Align only when an entire sequence of measures matches. Never place an
@@ -12,6 +13,8 @@ private final class SheetIndex: NSObject, XMLParserDelegate {
     var inHead = false
     var inRest = false
     var pitchKnown = false
+    private var touch: ScoreSign?
+    var touches = [OpticalTouch]()
     struct InkTarget {
         let level: Int?
         let staff: String
@@ -100,6 +103,16 @@ private final class SheetIndex: NSObject, XMLParserDelegate {
                 nStaves += 1
                 if !stavesByPart.isEmpty { stavesByPart[stavesByPart.count - 1].append(id) }
             }
+        case "articulation":
+            guard insideSystem else { return }
+            switch attrs["shape"] {
+            case "ACCENT": touch = .accent
+            case "MARCATO": touch = .marcato
+            case "STACCATO": touch = .staccato
+            case "STACCATISSIMO": touch = .staccatissimo
+            case "TENUTO": touch = .tenuto
+            default: touch = nil
+            }
         case "head", "grace-chord":
             inHead = insideSystem && attrs["shape"] != nil
             headStaff = attrs["staff"]
@@ -132,6 +145,19 @@ private final class SheetIndex: NSObject, XMLParserDelegate {
                 insideSystem && attrs["shape"] == "EIGHTH_REST" && real("pitch") < -12 && nStaves == 2
                 && attrs["staff"] == stavesByPart.first?.first
         case "bounds":
+            if let touch, width > 0, height > 0, step > 0, touches.count < 50000 {
+                let rect = CGRect(
+                    x: real("x") / width, y: real("y") / height,
+                    width: real("w") / width, height: real("h") / height)
+                if rect.width > 0, rect.height > 0,
+                    let m = measures.first(where: { $0.left <= rect.midX && rect.midX < $0.right })
+                {
+                    touches.append(
+                        .init(
+                            page: page, bar: m.bar, sign: touch, rect: rect,
+                            step: CGSize(width: step / width, height: step / height)))
+                }
+            }
             if inRest || (inHead && pitchKnown), width > 0, height > 0, let id = headStaff {
                 let mark = SourceAnchor(
                     page: page, x: (real("x") + real("w") / 2) / width,
@@ -183,6 +209,7 @@ private final class SheetIndex: NSObject, XMLParserDelegate {
         switch name {
         case "stack": inStack = false
         case "slur": slur = false
+        case "articulation": touch = nil
         case "rest":
             inRest = false
             highRest = false
@@ -290,7 +317,9 @@ private final class SheetIndex: NSObject, XMLParserDelegate {
 }
 
 extension Recognition {
-    static func index(_ package: URL, lesson: inout Lesson, options: ScanOptions) -> [Int: ScanInk.Measure] {
+    static func index(_ package: URL, lesson: inout Lesson, options: ScanOptions, source: URL) -> [Int: ScanInk
+        .Measure]
+    {
         guard let index = try? SheetIndex.load(package, lesson: lesson, options: options) else { return [:] }
         lesson.systems = index.output
         var extra = [NavigationMark]()
@@ -300,6 +329,15 @@ extension Recognition {
         }
         lesson.addNavigation(extra)
         index.attachLocations(&lesson)
+        if !index.touches.isEmpty, source.pathExtension.lowercased() == "pdf",
+            let pdf = PDFDocument(url: source)
+        {
+            OpticalTouch.filter(index.touches, from: &lesson) { number in
+                let local = number - options.first
+                guard local >= 0, local < pdf.pageCount else { return nil }
+                return pdf.page(at: local)
+            }
+        }
         for rest in index.offsets { rest.align(&lesson) }
         return index.samples.filter { !$0.value.upperRests.isEmpty || $0.value.heads.contains(where: { $0.weak }) }
     }
@@ -391,5 +429,76 @@ extension ScoreAudit.Bar {
             if voice.issue(hand, from: start, to: barEnd) == nil { complete += 1 }
         }
         return complete == 1 && short.count == 1 ? short[0] : nil
+    }
+}
+
+/// Audiveris may attach part of a lyric to the piano staff as an accent.
+/// Require agreement between the actual shape's bounding box, selectable
+/// letters and a single anchored owner. Never infer lyrics from a pitch.
+struct OpticalTouch {
+    let page: Int
+    let bar: Int
+    let sign: ScoreSign
+    let rect: CGRect
+    let step: CGSize
+
+    func covered(by pdf: PDFPage) -> Bool {
+        // The index uses top-left fractions of the *prepared* PDF page.
+        // With no reliable text coordinates keep the recognition intact.
+        guard pdf.rotation == 0, pdf.numberOfCharacters > 1, pdf.numberOfCharacters <= 50000,
+            rect.width >= 0.65 * step.width, rect.height >= 0.45 * step.height
+        else { return false }
+        let b = pdf.bounds(for: .cropBox)
+        let ink = CGRect(
+            x: b.minX + rect.minX * b.width, y: b.maxY - rect.maxY * b.height,
+            width: rect.width * b.width, height: rect.height * b.height)
+        guard !ink.isEmpty, b.contains(ink),
+            let letters = pdf.selection(for: ink)?.string?.filter(\.isLetter), letters.count >= 2,
+            let word = pdf.selectionForWord(at: .init(x: ink.midX, y: ink.midY)),
+            let value = word.string, (2...64).contains(value.count),
+            value.filter(\.isLetter).count >= 2
+        else { return false }
+        let overlap = word.bounds(for: pdf).intersection(ink)
+        return !overlap.isNull && overlap.width * overlap.height >= 0.82 * ink.width * ink.height
+    }
+
+    static func filter(_ ink: [OpticalTouch], from lesson: inout Lesson, page: (Int) -> PDFPage?) {
+        guard !ink.isEmpty else { return }
+        var notes = lesson.parts
+        let relevant = notes.indices.filter {
+            !notes[$0].signs.isDisjoint(with: ScoreSign.emphasis.union(ScoreSign.release))
+        }
+        guard !relevant.isEmpty else { return }
+        let marks = Dictionary(grouping: ink, by: \.bar)
+        let owners = Dictionary(grouping: relevant, by: { Int(notes[$0].beat) / lesson.meter + 1 })
+        var excluded = 0
+        var reasons = lesson.reviewReasons ?? [:]
+        for (bar, indices) in owners {
+            guard let items = marks[bar], items.count <= 256, indices.count <= 256 else { continue }
+            func agrees(_ n: StaffNote, _ v: OpticalTouch) -> Bool {
+                guard n.signs.contains(v.sign), let a = n.anchor, a.valid, a.page == v.page else { return false }
+                return abs(a.x - v.rect.midX) <= 1.6 * v.step.width && abs(a.y - v.rect.midY) <= 12 * v.step.height
+            }
+            for candidate in items {
+                let possible = indices.filter { agrees(notes[$0], candidate) }
+                guard let i = possible.first, let sheet = page(candidate.page), candidate.covered(by: sheet) else {
+                    continue
+                }
+                guard possible.count == 1,
+                    items.filter({ $0.sign == candidate.sign && agrees(notes[i], $0) }).count == 1
+                else {
+                    ScoreAudit.add("文字与奏法记号重叠，请核对\(candidate.sign.label)的位置", at: bar, to: &reasons)
+                    continue
+                }
+                notes[i].changeSymbols { $0.signs.remove(candidate.sign) }
+                excluded += 1
+            }
+        }
+        lesson.reviewReasons = reasons.isEmpty ? nil : reasons
+        lesson.checkBars = Set(lesson.checkBars).union(reasons.keys).sorted()
+        guard excluded > 0 else { return }
+        lesson.engraved = notes
+        let info = "已按 PDF 文字位置排除 \(excluded) 处误识别的奏法记号。"
+        if !lesson.warnings.contains(info) { lesson.warnings.append(info) }
     }
 }

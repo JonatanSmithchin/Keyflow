@@ -242,7 +242,7 @@ struct LineMap {
     }
     func level(_ n: StaffNote) -> Int { n.position - clef(n.hand, n.beat).middle }
     func registerNotes(_ group: ChordGroup) -> [StaffNote] {
-        (group.labelNotes ?? group.notes).filter { abs(level($0)) >= 10 }
+        (group.labelNotes ?? group.notes).distinctLabels.filter { abs(level($0)) >= 10 }
     }
     func level(_ group: ChordGroup) -> Int {
         let levels = group.notes.map { level($0) }
@@ -315,6 +315,50 @@ struct ValueStyle {
     var open: Bool { base >= 1.95 }
     var stem: Bool { base < 3.95 }
 }
+extension Array where Element == StaffNote {
+    /// Same printed name on two stems still needs two selectable events.
+    /// Only the caption shares its text; keep octaves and spelling intact.
+    var distinctLabels: [StaffNote] {
+        guard count > 1 else { return self }
+        var seen = Set<String>()
+        return filter { seen.insert($0.printedName).inserted }
+    }
+}
+
+/// Lay out optional captions using the actual rendered text width. The
+/// marker positions and the shared time grid are never moved to fit text.
+struct StaffCaption {
+    let x: Double
+    let width: Double
+    let priority: Int
+
+    static func positions(
+        _ items: [StaffCaption], within bounds: ClosedRange<Double>,
+        reserved: [ClosedRange<Double>]
+    ) -> [Int: Double] {
+        var ink = IndexSet()
+        func interval(_ lo: Double, _ hi: Double) -> Range<Int> {
+            max(0, Int(floor(lo)))..<max(0, Int(ceil(hi)))
+        }
+        for range in reserved { ink.insert(integersIn: interval(range.lowerBound, range.upperBound)) }
+        let ranks = items.indices.sorted {
+            items[$0].priority == items[$1].priority ? $0 < $1 : items[$0].priority > items[$1].priority
+        }
+        var locations = [Int: Double]()
+        for i in ranks {
+            let a = items[i]
+            let half = a.width * 0.5 + 1
+            guard bounds.upperBound - bounds.lowerBound >= 2 * half else { continue }
+            let x = cap(a.x, bounds.lowerBound + half, bounds.upperBound - half)
+            let span = interval(x - half, x + half)
+            if ink.intersects(integersIn: span) { continue }
+            ink.insert(integersIn: span)
+            locations[i] = x
+        }
+        return locations
+    }
+}
+
 struct ChordGroup {
     let beat: Double
     let notes: [StaffNote]
@@ -330,7 +374,7 @@ struct ChordGroup {
         return ValueStyle(quarters: (head?.length ?? 1) * 4 / Double(denominator), rhythm: head?.rhythm)
     }
     func label(compact: Bool) -> String {
-        let notes = labelNotes ?? self.notes
+        let notes = (labelNotes ?? self.notes).distinctLabels
         guard !notes.isEmpty else { return "" }
         if notes.count > 1 {
             let full = notes.map { solfege[$0.pitch % 12] }.joined(separator: "·")

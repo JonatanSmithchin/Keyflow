@@ -152,6 +152,7 @@ private struct Settings: Codable {
     func shutdown() {
         guard !closing else { return }
         closing = true
+        if harmonyActive { clearHarmonyInput() }
         closeMicrophone()
         intake.endSession()
         if live { finish(report: false) }
@@ -194,6 +195,7 @@ private struct Settings: Codable {
     func inputChanged(_ sources: [MIDIEndpoint], live next: MIDIEndpoint?, error: String?) {
         let old = connected
         if old != next {
+            if harmonyActive { clearHarmonyInput() }
             if next != nil && mic.enabled { endListening() }
             if next != nil && panel == .microphone { panel = .device }
             if old != nil {
@@ -238,6 +240,7 @@ private struct Settings: Codable {
         guard output != new else { return }
         output = new
         routePaused = true
+        if harmonyActive { clearHarmonyInput() }
         audio.suspend()
         if playing { stopReplay() }
         if panel == .importing { intake.stop(self) }
@@ -273,6 +276,7 @@ private struct Settings: Codable {
         }
         signal.observe(e)
         if e.kind == .allOff {
+            if harmonyActive { clearHarmonyInput() }
             for p in Array(playedOnMIDI) { keyUp(p, at: e.time) }
             testKeys = []
             setPedal(false, at: e.time)
@@ -284,6 +288,7 @@ private struct Settings: Codable {
             return
         }
         if e.kind == .pedal {
+            if harmonyActive { return }
             if panel == nil || panel == .device || panel == .settings { setPedal(e.value >= 64, at: e.time) }
             return
         }
@@ -303,6 +308,16 @@ private struct Settings: Codable {
         }
         let pitch = e.number + correction
         guard (0...127).contains(pitch) else { return }
+        // Free MIDI audition on the example keyboard. Held common tones survive
+        // a change of voicing. A real attack takes over from automatic playback.
+        if harmonyActive {
+            if e.kind == .up {
+                releaseHarmonyKey(pitch, from: .midi)
+            } else {
+                playHarmonyKey(pitch, from: .midi, velocity: e.value)
+            }
+            return
+        }
         if e.kind == .up {
             if testKeys.remove(pitch) != nil { audio.release(pitch) }
             if playedOnMIDI.contains(pitch) { keyUp(pitch, at: e.time) }

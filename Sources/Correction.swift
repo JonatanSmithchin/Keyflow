@@ -337,6 +337,9 @@ struct EditScore: View {
             pedalMenu
             if n.tremolo?.paired == true {
                 Text("双音交替 · 原谱 \(n.tremolo?.strokes ?? 0) 划")
+                if flow.canRemoveUnpaired {
+                    Button("移除此音未配对的双音交替记号") { flow.setRepetitions(nil) }
+                }
             } else {
                 Menu(n.tremolo == nil ? "轮指 · 同音反复" : "轮指 · \(n.tremolo?.strokes ?? 0) 划") {
                     Button("不反复") { flow.setRepetitions(nil) }
@@ -354,7 +357,8 @@ struct EditScore: View {
             Divider()
             ForEach(
                 [
-                    ScoreSign.staccato, .tenuto, .accent, .trill, .mordent, .upperMordent, .turn,
+                    ScoreSign.staccato, .staccatissimo, .detachedLegato, .tenuto, .accent, .marcato, .trill, .mordent,
+                    .upperMordent, .turn,
                     .invertedTurn, .arpeggiate,
                 ], id: \.self
             ) { sign in
@@ -561,10 +565,12 @@ private struct PreviewReadout: View {
             }
             ForEach([Hand.right, .left], id: \.self) { hand in
                 let notes = events.filter { $0.hand == hand }
-                let names = notes.compactMap { e -> String? in
-                    if case .note(let n) = e { return n.printedName }
-                    return nil
-                }
+                let names =
+                    notes.compactMap { e -> StaffNote? in
+                        if case .note(let n) = e { return n }
+                        return nil
+                    }
+                    .distinctLabels.map(\.printedName)
                 let label = names.isEmpty ? (notes.isEmpty ? "—" : "休止") : names.joined(separator: " · ")
                 HStack(spacing: 10) {
                     Tag(text: hand.rawValue, color: Ink.hand(hand))

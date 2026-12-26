@@ -78,12 +78,40 @@ private struct XMLRhythmReader {
     private var serial = 0
     private var active = [Int: [TupletMark]]()
     private var previous = [Int: Rhythm]()
-    private var implicit = [Int: (group: TupletMark, remaining: Double, end: Double)]()
+    private struct Pending {
+        var group: TupletMark
+        var remaining: Double
+        var end: Double
+        var first: Int
+        var last: Int
+    }
+    private var implicit = [Int: Pending]()
+    private var incomplete = Set<Int>()
     private(set) var uncertain = Set<Int>()
     private var openingBars = [Int: Int]()
 
-    mutating func finish() -> Set<Int> {
-        for b in openingBars.values { uncertain.insert(b) }
+    private mutating func interrupted(_ value: Pending?) {
+        guard let value else { return }
+        incomplete.insert(value.group.id)
+        uncertain.formUnion(value.first...value.last)
+    }
+
+    mutating func finish(notes: inout [StaffNote], rests: inout [RestMark]) -> Set<Int> {
+        uncertain.formUnion(openingBars.values)
+        for v in implicit.values { interrupted(v) }
+        // Remove only an unconfirmed inference, including the other chord
+        // members and rests. Leave the scale, elapsed time and any explicit
+        // bracket intact. Exporting a synthetic start with no end would
+        // absorb the following ordinary notes when the file was reopened.
+        if !incomplete.isEmpty {
+            func clean(_ rhythm: inout Rhythm?) {
+                if rhythm?.groups.contains(where: { incomplete.contains($0.id) }) == true {
+                    rhythm?.groups.removeAll { incomplete.contains($0.id) }
+                }
+            }
+            for i in notes.indices { clean(&notes[i].rhythm) }
+            for i in rests.indices { clean(&rests[i].rhythm) }
+        }
         return uncertain
     }
 
@@ -135,9 +163,8 @@ private struct XMLRhythmReader {
         // A double-note tremolo has two written notes in the time of
         // one. The 2:1 factor belongs to sounding time, not a tuplet.
         var grouping = r.modification
-        if node.measuredMark?.paired == true, let scale = grouping {
-            grouping = scale.actual.isMultiple(of: 2) ? TupletRatio(scale.actual / 2, scale.normal) : nil
-        }
+        let paired = node.measuredMark?.paired == true
+        if paired { grouping = grouping?.withoutTremolo }
         var groups = active[track] ?? []
         for mark in marks where mark.fields["type"] == "start" {
             let number = cap(Int(mark.fields["number"] ?? "1") ?? 1, 1, 16)
@@ -184,34 +211,37 @@ private struct XMLRhythmReader {
                 g.start = false
                 return g
             }
+        let prior = implicit.removeValue(forKey: track)
         if !groups.isEmpty {
             r.groups = groups
-            implicit[track] = nil
+            interrupted(prior)
             if r.modification == nil && groups.count == 1 { r.modification = groups[0].ratio }
         } else if let scale = grouping, let unit = r.normalUnit ?? r.unit, let nominal = r.writtenQuarters,
             scale.actual != scale.normal && marks.isEmpty
         {
             // A time-modification without bracket tags still gives the written
             // number. Accumulate written units, not the number of noteheads.
-            var pending = implicit[track]
+            var pending = prior
             if pending?.group.ratio != scale || abs((pending?.end ?? -1) - beat) > 0.0001 {
-                if pending != nil { uncertain.insert(bar) }
+                interrupted(pending)
                 serial += 1
                 let base = unit.duration(dots: r.normalUnit != nil ? r.normalDots : r.dots).quarters
                 let group = TupletMark(id: serial, ratio: scale, start: true, evidence: .modification)
-                pending = (group, Double(scale.actual) * base, beat)
+                pending = Pending(
+                    group: group, remaining: Double(scale.actual) * base, end: beat, first: bar, last: bar)
             }
             if var value = pending {
-                value.remaining -= nominal
+                value.last = bar
+                value.remaining -= paired ? nominal / 2 : nominal
                 value.end = beat + duration
                 value.group.stop = abs(value.remaining) < 0.0001
-                if value.remaining < -0.0001 { uncertain.insert(bar) }
+                if value.remaining < -0.0001 { interrupted(value) }
                 r.groups = [value.group]
                 value.group.start = false
                 implicit[track] = value.remaining > 0.0001 ? value : nil
             }
         } else {
-            implicit[track] = nil
+            interrupted(prior)
         }
         previous[track] = r
         return r
@@ -687,10 +717,8 @@ enum ScoreCodec {
         }
         guard notes.count <= 50000 else { throw ScoreFailure("超过五万个音符，请分段导入。") }
         guard !notes.isEmpty, bars > 0 else { throw ScoreFailure("未找到可演奏音符。请换一张清晰、完整的五线谱，并保留谱号与小节线。") }
-        badBars.formUnion(timing.finish())
-        if !badBars.isEmpty {
-            warn("请核对第 " + badBars.sorted().prefix(12).map(String.init).joined(separator: "、") + " 小节，时值或声部可能不完整。")
-        }
+        let groupIssues = timing.finish(notes: &notes, rests: &rests)
+        badBars.formUnion(groupIssues)
         if notes.contains(where: { !(36...96).contains($0.pitch) }) { warn("有音符超出 CT-S300 默认音域。请检查谱号或切换八度。") }
         if notes.contains(where: { $0.tieIn || $0.tieOut }) { warn("延音线连接的音只需要在起点按下。") }
         if parts.count == 1 && Set(notes.map(\.hand)).count == 1 { warn("仅识别到一个谱表，可在校对时修改左右手。") }
@@ -718,7 +746,14 @@ enum ScoreCodec {
         lesson.engraved = notes.sorted(by: StaffNote.order)
         lesson.warnings = warnings
         lesson.sourcePages = pageStarts
-        lesson.checkBars = Array(badBars).sorted()
+        var reasons = Dictionary(uniqueKeysWithValues: groupIssues.map { ($0, "连音分组不完整或比例有疑问，请核对起止点") })
+        for b in lesson.unresolvedTremolos {
+            let previous = reasons[b].map { $0 + "。" } ?? ""
+            reasons[b] = previous + Tremolo.review
+            badBars.insert(b)
+        }
+        lesson.reviewReasons = reasons.isEmpty ? nil : reasons
+        lesson.checkBars = badBars.sorted()
         return lesson
     }
 }

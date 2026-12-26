@@ -356,6 +356,7 @@ import UniformTypeIdentifiers
             let valid = history.filter { (1...l.bars).contains($0.key) && !pending.contains($0.key) }
             draft.confirmedReviews = valid.isEmpty ? nil : valid
         }
+        ScoreAudit.refresh(&draft, opening: true)
         undoStack = []
         phraseAnchor = nil
         recordingPitch = false
@@ -476,7 +477,7 @@ import UniformTypeIdentifiers
     }
     private func put(_ proposed: StaffNote?, replacing: Int?, recordUndo: Bool = true) {
         var note = proposed
-        let priorTiming = timingIssue
+        let priorFindings = currentFindings
         var list = draft.parts
         let old = replacing.flatMap { list.indices.contains($0) ? list.remove(at: $0) : nil }
         let links = draft.curves()
@@ -497,7 +498,10 @@ import UniformTypeIdentifiers
             }
         }
         if let note {
-            guard !list.contains(where: { $0.beat == note.beat && $0.pitch == note.pitch && $0.hand == note.hand })
+            guard
+                !list.contains(where: {
+                    $0.beat == note.beat && $0.pitch == note.pitch && $0.hand == note.hand && $0.voice == note.voice
+                })
             else {
                 warning = "同一拍已经有这个音。"
                 return
@@ -520,10 +524,9 @@ import UniformTypeIdentifiers
                 && (note?.tieIn != true || note?.pitch != old.pitch || note?.beat != old.beat
                     || note?.hand != old.hand)
             {
-                if let i = list.firstIndex(where: {
-                    $0.tieOut && $0.pitch == old.pitch && $0.hand == old.hand
-                        && draft.tieSpan($0, old)
-                }) {
+                if let mate = links.first(where: { $0.kind == .tie && $0.to == old })?.from,
+                    let i = list.firstIndex(of: mate)
+                {
                     list[i].tieOut = false
                 }
             }
@@ -531,20 +534,20 @@ import UniformTypeIdentifiers
                 && (note?.tieOut != true || note?.pitch != old.pitch || note?.beat != old.beat
                     || note?.length != old.length || note?.hand != old.hand)
             {
-                if let i = list.firstIndex(where: {
-                    $0.tieIn && $0.pitch == old.pitch && $0.hand == old.hand
-                        && draft.tieSpan(old, $0)
-                }) {
+                if let mate = links.first(where: { $0.kind == .tie && $0.from == old })?.to,
+                    let i = list.firstIndex(of: mate)
+                {
                     list[i].tieIn = false
                 }
             }
         }
-        if let note, note.tieOut,
-            let i = list.firstIndex(where: {
-                draft.tieSpan(note, $0)
-            })
-        {
-            list[i].tieIn = true
+        if let note, note.tieOut {
+            let matches = list.indices.filter { draft.tieSpan(note, list[$0]) }
+            if let i = matches.first(where: { list[$0].voice == note.voice })
+                ?? (matches.count == 1 ? matches.first : nil)
+            {
+                list[i].tieIn = true
+            }
         }
         list.sort(by: StaffNote.order)
         let chosen = note.flatMap { list.firstIndex(of: $0) }
@@ -577,7 +580,7 @@ import UniformTypeIdentifiers
             pick = indices.first(where: { $0 >= (replacing ?? 0) }) ?? indices.last
         }
         if recordUndo {
-            auditCorrection(previous: priorTiming)
+            auditCorrection(previous: priorFindings)
             loadReview()
             syncReview()
         }
@@ -670,9 +673,46 @@ import UniformTypeIdentifiers
                 draft.tieSpan(n, $0)
             }
     }
+    var canRemoveUnpaired: Bool {
+        guard let pick, selected?.tremolo?.paired == true else { return false }
+        return draft.unresolvedTremoloIndices.contains(pick)
+    }
+    private func removeUnpaired(_ index: Int) {
+        reviseNotation { lesson in
+            var notes = lesson.parts
+            notes[index].changeSymbols { $0.tremolo = nil }
+            // The mark can carry its own 2:1 timing scale. Drop just that
+            // factor. Keep the exact elapsed value and any other group.
+            if var r = notes[index].rhythm {
+                r.modification = r.modification?.withoutTremolo
+                let written =
+                    r.elapsed.quarters * Double(r.modification?.actual ?? 1) / Double(r.modification?.normal ?? 1)
+                let unit = NoteUnit.matching(quarters: written)
+                r.unit = unit?.0
+                r.dots = unit?.1 ?? 0
+                r.normalUnit = nil
+                r.normalDots = 0
+                notes[index].rhythm = r
+            }
+            lesson.engraved = notes
+            let b = Int(notes[index].beat) / lesson.meter + 1
+            guard !lesson.unresolvedTremolos.contains(b) else { return }
+            func updated(_ reason: String) -> String {
+                let kept = reason.components(separatedBy: "。").filter { $0 != Tremolo.review }
+                return kept.isEmpty ? "已移除未配对的双音交替记号，请对照原谱确认" : kept.joined(separator: "。")
+            }
+            if let reason = lesson.reviewReasons?[b] { lesson.reviewReasons?[b] = updated(reason) }
+            if let reason = lesson.confirmedReviews?[b] { lesson.confirmedReviews?[b] = updated(reason) }
+        }
+    }
     func setRepetitions(_ strokes: Int?) {
-        guard !listening, let n = selected, n.tremolo?.paired != true else { return }
+        guard !listening, let n = selected else { return }
+        if n.tremolo?.paired == true {
+            if strokes == nil, canRemoveUnpaired, let pick { removeUnpaired(pick) }
+            return
+        }
         let chord = selectedChord
+        guard !chord.contains(where: { $0.tremolo?.paired == true }) else { return }
         guard
             strokes == nil
                 || ((1...4).contains(strokes!) && chord.allSatisfy({ $0.graces.isEmpty && !$0.tieIn && !$0.tieOut }))
@@ -702,6 +742,8 @@ import UniformTypeIdentifiers
                     v.signs.remove(.trembleEnd)
                 }
             } else {
+                if ScoreSign.release.contains(sign) { v.signs.subtract(ScoreSign.release) }
+                if ScoreSign.emphasis.contains(sign) { v.signs.subtract(ScoreSign.emphasis) }
                 if sign == .fermata { v.signs.remove(.invertedFermata) }
                 if sign == .invertedFermata { v.signs.remove(.fermata) }
                 v.signs.insert(sign)
@@ -836,42 +878,34 @@ import UniformTypeIdentifiers
 extension ImportModel {
     // A correction can itself uncover a missing rest in a printed score.
     // Keep explicit confirmation separate from passing a duration check.
-    var timingIssue: String? {
-        guard draft.systems != nil else { return nil }
+    var timingIssue: String? { currentFindings?.timing }
+    private var currentFindings: ScoreAudit.Findings? {
+        guard let systems = draft.systems else { return nil }
         let part = ScoreAudit.Bar(
             notes: draft.parts.filter { $0.beat >= start && $0.beat < end },
             rests: draft.restMarks.filter { $0.beat >= start && $0.beat < end })
         let bounds = notatedBounds
-        let messages = draft.validHands.filter { $0 != .both }
-            .compactMap {
-                part.issue($0, from: bounds.lowerBound, to: bounds.upperBound, origin: start)
-            }
-        return messages.isEmpty ? nil : messages.joined(separator: "，")
+        let heads = systems.lazy.flatMap(\.measures).first { $0.bar == self.bar }?.opticalHeads
+        return part.findings(
+            draft.validHands.filter { $0 != .both }, from: bounds.lowerBound,
+            to: bounds.upperBound, origin: start, expected: heads)
     }
-    private func auditCorrection(previous: String?) {
-        guard draft.systems != nil else { return }
-        let changed = timingIssue
-        guard previous != changed else { return }
-        let prior = draft.reviewReasons?[bar]
-        if let changed {
-            if draft.verifiedBars != nil { draft.verifiedBars?.removeAll { $0 == bar } }
-            if prior == nil || prior == previous || prior == aligned {
-                requestReview(changed)
-            } else if let prior {
-                let base =
-                    previous.flatMap { prior.hasSuffix("。" + $0) ? String(prior.dropLast($0.count + 1)) : nil }
-                    ?? prior
-                requestReview(base + "。" + changed)
-            }
-        } else if let prior, let previous {
-            if prior == previous {
-                draft.reviewReasons?[bar] = aligned
-            } else if prior.hasSuffix("。" + previous) {
-                draft.reviewReasons?[bar] = String(prior.dropLast(previous.count + 1))
-            }
+    private func auditCorrection(previous: ScoreAudit.Findings?) {
+        guard let previous, let live = currentFindings, live != previous else { return }
+        let prior = draft.reviewReasons?[bar] ?? draft.confirmedReviews?[bar]
+        let reason = live.updating(prior, after: previous)
+        let uncovered =
+            (live.timing != nil && live.timing != previous.timing)
+            || (live.heads != nil && live.heads != previous.heads)
+        if uncovered {
+            draft.verifiedBars?.removeAll { $0 == bar }
+            requestReview(reason)
+        } else if draft.checkBars.contains(bar) {
+            requestReview(reason)
+        } else if draft.confirmedReviews?[bar] != nil {
+            draft.confirmedReviews?[bar] = reason
         }
     }
-    private var aligned: String { "本节时值已对齐，请对照原谱确认" }
 
     var barRests: [RestMark] {
         draft.restMarks.filter { $0.hidden != true && $0.beat >= start && $0.beat < end }
@@ -983,7 +1017,7 @@ extension ImportModel {
         let value = RestMark(
             beat: n.beat, length: n.length, hand: n.hand, voice: n.voice,
             fermata: hold, fullBar: n.length == Double(draft.meter) ? true : nil, rhythm: n.rhythm, anchor: n.anchor)
-        let before = timingIssue
+        let before = currentFindings
         snapshot()
         for tone in chord {
             guard
@@ -1027,7 +1061,7 @@ extension ImportModel {
             }
         }
         snapshot()
-        let priorTiming = timingIssue
+        let priorFindings = currentFindings
         var marks = draft.restMarks
         if let old {
             if let i = marks.firstIndex(of: old) { marks.remove(at: i) }
@@ -1054,7 +1088,7 @@ extension ImportModel {
         restSelection = next
         pick = next == nil ? indices.first : nil
         recordingPitch = false
-        auditCorrection(previous: priorTiming)
+        auditCorrection(previous: priorFindings)
         loadReview()
         syncReview()
     }

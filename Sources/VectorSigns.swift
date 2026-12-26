@@ -62,8 +62,14 @@ extension VectorDecoder {
             var signs = Set<ScoreSign>()
             switch g.code {
             case 0xe4c0...0xe4c9: signs.insert(g.code % 2 == 0 ? .fermata : .invertedFermata)
-            case 0xe4a0, 0xe4a1, 0xe4ac, 0xe4ad: signs.insert(.accent)
-            case 0xe4a2, 0xe4a3, 0xe4a6, 0xe4a7: signs.insert(.staccato)
+            case 0xe4a0, 0xe4a1: signs.insert(.accent)
+            case 0xe4ac, 0xe4ad: signs.insert(.marcato)
+            case 0xe4ae, 0xe4af: signs = [.marcato, .staccato]
+            case 0xe4b2, 0xe4b3: signs.insert(.detachedLegato)
+            case 0xe4b4, 0xe4b5: signs = [.accent, .tenuto]
+            case 0xe4bc, 0xe4bd: signs = [.marcato, .tenuto]
+            case 0xe4a2, 0xe4a3: signs.insert(.staccato)
+            case 0xe4a6...0xe4ab: signs.insert(.staccatissimo)
             case 0xe4a4, 0xe4a5: signs.insert(.tenuto)
             case 0xe4b0, 0xe4b1: signs = [.accent, .staccato]
             case 0xe566:
@@ -230,8 +236,8 @@ extension VectorDecoder {
             context.engraved = notes
             context.restMarks = rests
             context.shortBars = short
-            if context.tieSpan(notes[from], notes[to]) && !notes[from].signs.contains(.staccato)
-                && !notes[to].signs.contains(.staccato)
+            if context.tieSpan(notes[from], notes[to]) && !notes[from].detached
+                && !notes[to].detached
             {
                 notes[from].tieOut = true
                 notes[to].tieIn = true
@@ -297,8 +303,8 @@ extension VectorDecoder {
                 .allSatisfy({ i, j in
                     let x = notes[i]
                     let y = notes[j]
-                    return x.pitch == y.pitch && adjacent(x, y) && !x.signs.contains(.staccato)
-                        && !y.signs.contains(.staccato)
+                    return x.pitch == y.pitch && adjacent(x, y) && !x.detached
+                        && !y.detached
                 })
         else { return false }
         for (i, j) in zip(left, right) { addCurve(i, j, above: above, level: true) }
@@ -318,8 +324,8 @@ extension VectorDecoder {
         let continuation =
             level && Int(a.beat) / lesson.meter < Int(b.beat) / lesson.meter
             && b.printedAccidental != true && a.position == b.position && abs(a.pitch - b.pitch) <= 2
-        if a.pitch == b.pitch || continuation, adjacent(a, b), !a.signs.contains(.staccato),
-            !b.signs.contains(.staccato)
+        if a.pitch == b.pitch || continuation, adjacent(a, b), !a.detached,
+            !b.detached
         {
             if a.pitch != b.pitch {
                 notes[to].key = Target(a.pitch, b.finger, b.length)
@@ -451,15 +457,30 @@ extension VectorDecoder {
         func add(_ kind: NavigationMark.Kind) {
             if !output.contains(where: { $0.kind == kind }) { output.append(.init(bar: bar, kind: kind)) }
         }
+        // A font may reuse the augmentation dot. Once a chord owns any
+        // dot in a column, the other dots in that column aren't a repeat.
+        let attached = dots.filter { g in
+            g.code == 0xe1e7
+                && events.contains { event in
+                    event.dot
+                        && event.glyphs.contains { head in
+                            let dx = g.x - head.x
+                            return dx > 0.74 && dx < 2.55 && abs(g.y - head.y) < 0.62
+                        }
+                }
+        }
         for g in dots where abs(g.y - row.top) < 1.2 {
             guard column(g, row.top), column(g, row.bottom) else { continue }
+            if g.code == 0xe1e7 && attached.contains(where: { abs($0.x - g.x) <= 0.14 }) { continue }
             if g.x < first && g.x - a < 16 { add(.forward) }
             if g.x > last && b - g.x < 7 { add(.backward) }
         }
+        // A single barline glyph may be drawn at the seam itself. The
+        // repeat end belongs to the previous bar and the start to the next.
+        if marks.contains(where: { $0.code == 0xe040 && $0.x >= a - 0.18 && $0.x < first }) { add(.forward) }
+        if marks.contains(where: { $0.code == 0xe041 && $0.x <= b + 0.18 && $0.x > last }) { add(.backward) }
         for g in inside {
             switch g.code {
-            case 0xe040 where g.x < first: add(.forward)
-            case 0xe041 where g.x > last: add(.backward)
             case 0xe045: add(.dalSegno)
             case 0xe046: add(.daCapo)
             case 0xe047, 0xe04a: add(.segno)

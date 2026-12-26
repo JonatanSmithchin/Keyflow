@@ -2,42 +2,51 @@ import SwiftUI
 
 struct Header: View {
     @ObservedObject var m: Studio
+    let compact: Bool
+
+    private func tab(_ title: String, _ icon: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: compact ? 5 : 7) {
+                Image(systemName: icon).font(.system(size: 15, weight: .semibold))
+                Text(title).font(.system(size: 14, weight: active ? .bold : .medium))
+            }
+            .foregroundStyle(active ? Ink.brand : Ink.muted)
+            .fixedSize(horizontal: true, vertical: false).padding(.horizontal, 5).frame(height: 63)
+            .overlay(alignment: .bottom) { if active { Capsule().fill(Ink.brand).frame(height: 3) } }
+        }
+        .buttonStyle(Pressed()).accessibilityAddTraits(active ? .isSelected : [])
+    }
+
     var body: some View {
-        HStack(spacing: 11) {
+        HStack(spacing: compact ? 8 : 11) {
             Logo()
             VStack(alignment: .leading, spacing: 0) {
                 Text("键间").font(.system(size: 18, weight: .bold))
                 Text("KEYFLOW").font(numeral(9, .bold)).tracking(1.2).foregroundStyle(Ink.muted)
             }
-            Tag(text: "本机", color: Ink.green)
-            Spacer()
-            HStack(spacing: 17) {
+            if !compact { Tag(text: "本机", color: Ink.green) }
+            Spacer(minLength: 3)
+            HStack(spacing: compact ? 6 : 17) {
                 ForEach(Page.allCases, id: \.self) { page in
-                    let selected = m.page == page
-                    Button {
-                        m.navigate(page)
-                    } label: {
-                        HStack(spacing: 7) {
-                            Image(
-                                systemName: page == .pulse
-                                    ? "waveform.path.ecg"
-                                    : page == .score ? "music.note.list" : "clock.arrow.circlepath"
-                            )
-                            .font(.system(size: 15, weight: .semibold))
-                            Text(page.rawValue).font(.system(size: 14, weight: selected ? .bold : .medium))
-                        }
-                        .foregroundStyle(selected ? Ink.brand : Ink.muted)
-                        .fixedSize(horizontal: true, vertical: false).padding(.horizontal, 5).frame(height: 63)
-                        .overlay(alignment: .bottom) { if selected { Capsule().fill(Ink.brand).frame(height: 3) } }
+                    let icon =
+                        page == .pulse
+                        ? "waveform.path.ecg" : page == .score ? "music.note.list" : "clock.arrow.circlepath"
+                    tab(page.rawValue, icon, active: !m.studyingHarmony && m.page == page) { m.navigate(page) }
+                    if page == .score {
+                        tab("和弦学习", "pianokeys", active: m.studyingHarmony) { m.studyHarmony() }
+                            .disabled(!m.canStudyHarmony)
+                            .opacity(m.canStudyHarmony ? 1 : 0.55)
+                            .help(m.canStudyHarmony ? "从 C 大调开始听和试弹" : "先结束当前练习或麦克风监听")
                     }
-                    .buttonStyle(Pressed())
                 }
             }
-            Spacer()
+            Spacer(minLength: 3)
             HStack(spacing: 7) {
                 if m.connected == nil && !m.mic.armed {
                     Action("麦克风", "mic", 3, small: true) { m.open(.microphone) }
-                        .help("没带数据线？用麦克风练单音").accessibilityLabel("麦克风单音练习")
+                        .disabled(m.studyingHarmony)
+                        .help(m.studyingHarmony ? "麦克风仅用于单音练习" : "没带数据线？用麦克风练单音")
+                        .accessibilityLabel("麦克风单音练习")
                 }
                 Button {
                     m.open(.device)
@@ -75,7 +84,7 @@ struct Header: View {
                 Action("", "questionmark.circle", 4, small: true) { m.open(.help) }.help("使用帮助")
             }
         }
-        .padding(.leading, 88).padding(.trailing, 24).frame(height: 64).background(.white)
+        .padding(.leading, 88).padding(.trailing, compact ? 14 : 24).frame(height: 64).background(.white)
         .overlay(alignment: .bottom) { FineLine() }
     }
 }
@@ -276,15 +285,11 @@ struct HintStrip: View {
             Text(m.hint).font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.text).lineLimit(2)
                 .minimumScaleFactor(0.9)
             Spacer()
-            if m.page == .score && !m.live && !m.playing && !m.mic.armed {
-                if m.lesson.isImport {
-                    Action("校对本节", "pencil", 3, small: true) {
-                        m.intake.requestEdit(m.lesson, m, at: m.nowBar)
-                    }
-                    .help("在电子谱中修改第 \(m.nowBar) 小节")
+            if m.page == .score && m.lesson.isImport && !m.live && !m.playing && !m.mic.armed {
+                Action("校对本节", "pencil", 3, small: true) {
+                    m.intake.requestEdit(m.lesson, m, at: m.nowBar)
                 }
-                Action("调性分析", "chart.bar.fill", 3, small: true) { m.open(.tonality) }
-                    .help("查看全曲和选段的调性、音阶与主和弦")
+                .help("在电子谱中修改第 \(m.nowBar) 小节")
             }
             if m.selected != nil {
                 Action("取消选中", "xmark", 4, small: true) { m.selectedID = nil }
@@ -312,37 +317,59 @@ struct Room: View {
     var body: some View {
         GeometryReader { geo in
             let tight = geo.size.height < 778
+            let analysis = m.page == .score && m.style == .tonality
             let margin: CGFloat = geo.size.width > 1330 ? 50 : geo.size.width >= 1070 ? 32 : 21
             ZStack {
                 Ink.bg
                 VStack(spacing: 0) {
-                    if !m.focus { Header(m: m) } else { Color.clear.frame(height: 14) }
-                    if m.page == .history {
-                        History(m: m).padding(margin)
+                    if !m.focus {
+                        Header(m: m, compact: geo.size.width < 1100)
                     } else {
-                        VStack(spacing: tight ? 8 : 13) {
-                            Toolbar(m: m).zIndex(1)
-                            VStack(spacing: 0) {
-                                if m.page == .pulse {
-                                    PulseMeter(m: m)
-                                    TraceHeader(m: m)
-                                    Trace(m: m)
-                                } else {
-                                    ScoreStage(m: m, compact: tight)
+                        Color.clear.frame(height: 14)
+                    }
+                    // Keep the underlying score view mounted, including its selected key-signature range.
+                    ZStack {
+                        Group {
+                            if m.page == .history {
+                                History(m: m).padding(margin)
+                            } else {
+                                VStack(spacing: tight ? 8 : 13) {
+                                    Toolbar(m: m).zIndex(1)
+                                    VStack(spacing: 0) {
+                                        if m.page == .pulse {
+                                            PulseMeter(m: m)
+                                            TraceHeader(m: m)
+                                            Trace(m: m)
+                                        } else {
+                                            ScoreStage(m: m, compact: tight || geo.size.width < 1070)
+                                        }
+                                        if !analysis { HintStrip(m: m, compact: tight && m.page == .score) }
+                                    }
+                                    .background(.white)
+                                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                                    .whitePanel(radius: 18)
+                                    if !analysis && (m.page != .score || !m.largeScore || m.style == .roll) {
+                                        KeyPanel(m: m)
+                                            .frame(
+                                                height: m.page == .score && m.style != .roll
+                                                    ? cap(geo.size.height * 0.175, 133, 164)
+                                                    : cap(geo.size.height * 0.225, 146, 228))
+                                    }
                                 }
-                                HintStrip(m: m, compact: tight && m.page == .score)
-                            }
-                            .background(.white).clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
-                            .whitePanel(radius: 18)
-                            if m.page != .score || !m.largeScore || m.style == .roll {
-                                KeyPanel(m: m)
-                                    .frame(
-                                        height: m.page == .score && m.style != .roll
-                                            ? cap(geo.size.height * 0.175, 133, 164)
-                                            : cap(geo.size.height * 0.225, 146, 228))
+                                .padding(.top, tight ? 6 : 15).padding(.horizontal, margin)
+                                .padding(.bottom, tight ? 10 : 17)
                             }
                         }
-                        .padding(.top, tight ? 6 : 15).padding(.horizontal, margin).padding(.bottom, tight ? 10 : 17)
+                        .opacity(m.studyingHarmony ? 0 : 1)
+                        .disabled(m.studyingHarmony)
+                        .allowsHitTesting(!m.studyingHarmony)
+                        .accessibilityHidden(m.studyingHarmony)
+                        if m.studyingHarmony {
+                            HarmonyStudy(m: m, key: HarmonyExercise.cMajor)
+                                .padding(.horizontal, margin)
+                                .padding(.vertical, tight ? 10 : 18)
+                                .disabled(m.panel != nil)
+                        }
                     }
                 }
                 if let p = m.panel {

@@ -14,6 +14,11 @@ struct ClefChange: Hashable, Codable {
 
 enum ScoreSign: String, Hashable, Codable {
     case fermata, invertedFermata, accent, staccato, tenuto, arpeggiate
+    case staccatissimo
+    case detachedLegato = "detached-legato"
+    case marcato = "strong-accent"
+    static let release: Set<Self> = [.tenuto, .staccato, .staccatissimo, .detachedLegato]
+    static let emphasis: Set<Self> = [.accent, .marcato]
     case trill = "trill-mark"
     case mordent
     case upperMordent = "inverted-mordent"
@@ -38,6 +43,9 @@ enum ScoreSign: String, Hashable, Codable {
         case .tenuto: return "保持音"
         case .accent: return "重音"
         case .staccato: return "跳音"
+        case .staccatissimo: return "极短跳音"
+        case .detachedLegato: return "半断奏"
+        case .marcato: return "强重音"
         default: return "颤音延续"
         }
     }
@@ -77,6 +85,9 @@ struct NoteSymbols: Hashable, Codable {
 }
 extension StaffNote {
     var signs: Set<ScoreSign> { symbols?.signs ?? [] }
+    var detached: Bool {
+        signs.contains(.staccato) || signs.contains(.staccatissimo) || signs.contains(.detachedLegato)
+    }
     var graces: [GraceNote] { symbols?.graces ?? [] }
     var slurs: [SlurEnd] { symbols?.slurs ?? [] }
     mutating func changeSymbols(_ edit: (inout NoteSymbols) -> Void) {
@@ -168,21 +179,66 @@ extension Lesson {
         }
     }
 
+    /// A single key can be written in several voices with different tails.
+    /// Resolve an entire onset before opening new ties. A continuation with
+    /// a changed voice number is valid only when both ends are unambiguous.
+    func tiePredecessors(_ notes: [StaffNote]) -> [Int: Int] {
+        guard notes.contains(where: \.tieIn) else { return [:] }
+        struct Key: Hashable {
+            let pitch: Int
+            let hand: Hand
+            init(_ n: StaffNote) {
+                pitch = n.pitch
+                hand = n.hand
+            }
+        }
+        var open = [Key: [Int: Int]]()
+        var result = [Int: Int]()
+        var start = 0
+        while start < notes.count {
+            var end = start + 1
+            while end < notes.count && notes[end].beat == notes[start].beat { end += 1 }
+            var other = [Key: [Int]]()
+            for i in start..<end where notes[i].tieIn {
+                let n = notes[i]
+                let key = Key(n)
+                if let prior = open[key]?[n.voice], tieSpan(notes[prior], n) {
+                    result[i] = prior
+                    open[key]?[n.voice] = nil
+                } else {
+                    other[key, default: []].append(i)
+                }
+            }
+            for (key, indices) in other where indices.count == 1 {
+                guard let from = open[key], let i = indices.first else { continue }
+                let matches = from.values.filter { tieSpan(notes[$0], notes[i]) }
+                if matches.count == 1, let prior = matches.first {
+                    result[i] = prior
+                    open[key]?[notes[prior].voice] = nil
+                }
+            }
+            for i in start..<end {
+                let n = notes[i]
+                let key = Key(n)
+                if n.tieOut { open[key, default: [:]][n.voice] = i } else { open[key]?[n.voice] = nil }
+            }
+            start = end
+        }
+        return result
+    }
+
     /// A slur is a phrasing instruction. Only a matched pair of tied notes
     /// suppresses a second attack. Keep both endpoints for split systems.
     func curves() -> [ScoreArc] {
-        var open = [Int: StaffNote]()
+        let notes = parts
+        let predecessors = tiePredecessors(notes)
         var trills = [Hand: StaffNote]()
         var starts = [Int: (StaffNote, Bool?)]()
         var arcs = [ScoreArc]()
-        for n in parts {
-            let key = n.pitch + (n.hand == .left ? 128 : 0)
-            if n.tieIn, let a = open.removeValue(forKey: key),
-                tieSpan(a, n)
-            {
-                arcs.append(.init(from: a, to: n, kind: .tie, above: nil))
+        for (i, n) in notes.enumerated() {
+            if let previous = predecessors[i] {
+                arcs.append(.init(from: notes[previous], to: n, kind: .tie, above: nil))
             }
-            if n.tieOut { open[key] = n }
             for s in n.slurs
             where !n.graces.contains(where: { g in
                 (g.slurs ?? []).contains { $0.number == s.number && $0.kind != s.kind }

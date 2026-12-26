@@ -312,78 +312,11 @@ enum Recognition {
         progress(ScanProgress("可以试听校对", 1))
         return final
     }
-    private static func recognize(
-        _ url: URL, options: ScanOptions, helper: URL, total: Int, image: CGImage?,
-        proof: RasterCurves? = nil, grid: RasterScale? = nil,
-        progress: @escaping @Sendable (ScanProgress) -> Void
-    ) async throws -> Lesson {
-        let fm = FileManager.default
-        let pages = options.last - options.first + 1
-        let root = fm.temporaryDirectory.appendingPathComponent("KeyflowOMR-" + UUID().uuidString, isDirectory: true)
-        let out = root.appendingPathComponent("output")
-        let home = root.appendingPathComponent("home")
-        let tmp = root.appendingPathComponent("tmp")
-        try fm.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        defer { try? fm.removeItem(at: root) }
-        for u in [home, out, tmp] { try fm.createDirectory(at: u, withIntermediateDirectories: true) }
-        let src = try prepare(url, options, at: root, total: total, image: image)
-        try Task.checkCancellation()
-        let log = root.appendingPathComponent("recognition.log")
-        try Data().write(to: log)
-        let channel = try FileHandle(forWritingTo: log)
-        defer { try? channel.close() }
-        let worker = Process()
-        worker.executableURL = helper
-        worker.currentDirectoryURL = root
-        worker.standardInput = FileHandle.nullDevice
-        worker.standardOutput = channel
-        worker.standardError = channel
-        worker.arguments = ["-batch", "-transcribe", "-export", "-output", out.path, "--", src.path]
-        worker.environment = [
-            "HOME": home.path, "TMPDIR": tmp.path, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8",
-            "JAVA_TOOL_OPTIONS":
-                "-Duser.home=\"\(home.path)\" -Djava.awt.headless=true -Djava.io.tmpdir=\"\(tmp.path)\" -Djava.util.prefs.userRoot=\"\(home.path)\"",
-            "_JAVA_OPTIONS": "-Xmx2048m -XX:ActiveProcessorCount=4",
-        ]
-        progress(ScanProgress("启动本机识谱引擎", 0.06))
-        do { try worker.run() } catch { throw ScoreFailure("识谱工具无法启动。请检查应用是否完整。") }
-        let deadline = ProcessInfo.processInfo.systemUptime + Double(120 + 150 * pages)
-        var previous = ""
-        do {
-            while worker.isRunning {
-                try await Task.sleep(nanoseconds: 240_000_000)
-                try Task.checkCancellation()
-                if ProcessInfo.processInfo.systemUptime > deadline { throw ScoreFailure("识别耗时过长，请减少页数或换用更清晰的原稿。") }
-                let text = logTail(log)
-                if let state = stage(text, pages), state.phase != previous {
-                    progress(state)
-                    previous = state.phase
-                }
-            }
-        } catch {
-            if worker.isRunning { worker.terminate() }
-            for _ in 0..<30 where worker.isRunning {
-                try? await Task.detached { try await Task.sleep(nanoseconds: 50_000_000) }.value
-            }
-            if worker.isRunning { kill(worker.processIdentifier, SIGKILL) }
-            worker.waitUntilExit()
-            throw error
-        }
-        try Task.checkCancellation()
-        progress(ScanProgress("核对拍号、休止与左右手", 0.95))
-        let files = (try fm.contentsOfDirectory(at: out, includingPropertiesForKeys: nil))
-            .filter { ["mxl", "xml", "musicxml"].contains($0.pathExtension.lowercased()) }
-            .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
-        guard !files.isEmpty else {
-            let log = logTail(log)
-            if log.contains("interline") || log.contains("staff") {
-                throw ScoreFailure("谱线不够清晰。请让五线谱正对镜头，拍全谱号，或试试增强对比。")
-            }
-            throw ScoreFailure("没有识别出完整的五线谱。请保留两行谱表、谱号和小节线。手写谱与简谱照片暂不支持。")
-        }
-        let name = String(url.deletingPathExtension().lastPathComponent.prefix(140))
-        let results = try files.map { try ScoreCodec.readFile($0, title: name, optical: true) }
-        var l = results[0]
+    /// Each file restarts its printed measure and tuplet IDs at one.
+    /// Offset review reasons together with the events they address.
+    static func joinOpticalParts(_ results: [Lesson]) throws -> Lesson {
+        guard var l = results.first else { throw ScoreFailure("没有可拼接的识谱结果。") }
+        var reasons = l.reviewReasons ?? [:]
         var marks = l.restMarks
         var notes = l.parts
         var maxGroup =
@@ -457,6 +390,9 @@ enum Recognition {
                 }
             l.sourcePages += piece.sourcePages.map { first + $0 }
             l.checkBars += piece.checkBars.map { first + $0 }
+            for (bar, reason) in piece.reviewReasons ?? [:] where (1...piece.bars).contains(bar) {
+                ScoreAudit.add(reason, at: first + bar, to: &reasons)
+            }
             l.barCount = first + piece.bars
             l.addNavigation(
                 (piece.navigation ?? [])
@@ -469,6 +405,82 @@ enum Recognition {
         }
         l.engraved = notes
         l.restMarks = marks
+        l.reviewReasons = reasons.isEmpty ? nil : reasons
+        l.checkBars = Set(l.checkBars).union(reasons.keys).sorted()
+        return l
+    }
+    private static func recognize(
+        _ url: URL, options: ScanOptions, helper: URL, total: Int, image: CGImage?,
+        proof: RasterCurves? = nil, grid: RasterScale? = nil,
+        progress: @escaping @Sendable (ScanProgress) -> Void
+    ) async throws -> Lesson {
+        let fm = FileManager.default
+        let pages = options.last - options.first + 1
+        let root = fm.temporaryDirectory.appendingPathComponent("KeyflowOMR-" + UUID().uuidString, isDirectory: true)
+        let out = root.appendingPathComponent("output")
+        let home = root.appendingPathComponent("home")
+        let tmp = root.appendingPathComponent("tmp")
+        try fm.createDirectory(at: root, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        defer { try? fm.removeItem(at: root) }
+        for u in [home, out, tmp] { try fm.createDirectory(at: u, withIntermediateDirectories: true) }
+        let src = try prepare(url, options, at: root, total: total, image: image)
+        try Task.checkCancellation()
+        let log = root.appendingPathComponent("recognition.log")
+        try Data().write(to: log)
+        let channel = try FileHandle(forWritingTo: log)
+        defer { try? channel.close() }
+        let worker = Process()
+        worker.executableURL = helper
+        worker.currentDirectoryURL = root
+        worker.standardInput = FileHandle.nullDevice
+        worker.standardOutput = channel
+        worker.standardError = channel
+        worker.arguments = ["-batch", "-transcribe", "-export", "-output", out.path, "--", src.path]
+        worker.environment = [
+            "HOME": home.path, "TMPDIR": tmp.path, "PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LANG": "en_US.UTF-8",
+            "JAVA_TOOL_OPTIONS":
+                "-Duser.home=\"\(home.path)\" -Djava.awt.headless=true -Djava.io.tmpdir=\"\(tmp.path)\" -Djava.util.prefs.userRoot=\"\(home.path)\"",
+            "_JAVA_OPTIONS": "-Xmx2048m -XX:ActiveProcessorCount=4",
+        ]
+        progress(ScanProgress("启动本机识谱引擎", 0.06))
+        do { try worker.run() } catch { throw ScoreFailure("识谱工具无法启动。请检查应用是否完整。") }
+        let deadline = ProcessInfo.processInfo.systemUptime + Double(120 + 150 * pages)
+        var previous = ""
+        do {
+            while worker.isRunning {
+                try await Task.sleep(nanoseconds: 240_000_000)
+                try Task.checkCancellation()
+                if ProcessInfo.processInfo.systemUptime > deadline { throw ScoreFailure("识别耗时过长，请减少页数或换用更清晰的原稿。") }
+                let text = logTail(log)
+                if let state = stage(text, pages), state.phase != previous {
+                    progress(state)
+                    previous = state.phase
+                }
+            }
+        } catch {
+            if worker.isRunning { worker.terminate() }
+            for _ in 0..<30 where worker.isRunning {
+                try? await Task.detached { try await Task.sleep(nanoseconds: 50_000_000) }.value
+            }
+            if worker.isRunning { kill(worker.processIdentifier, SIGKILL) }
+            worker.waitUntilExit()
+            throw error
+        }
+        try Task.checkCancellation()
+        progress(ScanProgress("核对拍号、休止与左右手", 0.95))
+        let files = (try fm.contentsOfDirectory(at: out, includingPropertiesForKeys: nil))
+            .filter { ["mxl", "xml", "musicxml"].contains($0.pathExtension.lowercased()) }
+            .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+        guard !files.isEmpty else {
+            let log = logTail(log)
+            if log.contains("interline") || log.contains("staff") {
+                throw ScoreFailure("谱线不够清晰。请让五线谱正对镜头，拍全谱号，或试试增强对比。")
+            }
+            throw ScoreFailure("没有识别出完整的五线谱。请保留两行谱表、谱号和小节线。手写谱与简谱照片暂不支持。")
+        }
+        let name = String(url.deletingPathExtension().lastPathComponent.prefix(140))
+        let results = try files.map { try ScoreCodec.readFile($0, title: name, optical: true) }
+        var l = try joinOpticalParts(results)
         l.title = name
         l.caption = "五线谱识别 · \(l.bars) 小节 · \(l.parts.count) 个音"
         if worker.terminationStatus != 0 || l.sourcePages.count < pages {
@@ -479,7 +491,7 @@ enum Recognition {
         l.sourceLast = options.last
         l.sourceTurn = options.turn
         l.sourceDeskew = options.deskew
-        let weak = index(out.appendingPathComponent("score.omr"), lesson: &l, options: options)
+        let weak = index(out.appendingPathComponent("score.omr"), lesson: &l, options: options, source: src)
         if let systems = l.systems {
             l.sourcePages = (options.first...options.last)
                 .compactMap { p in systems.first(where: { $0.page == p })?.measures.first?.bar }

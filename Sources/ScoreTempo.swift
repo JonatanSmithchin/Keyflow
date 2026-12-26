@@ -31,11 +31,11 @@ struct TempoMark: Codable, Hashable {
         let known: Set<String> = [
             "grave", "largo", "larghetto", "lento", "adagio", "andante", "andantino",
             "moderato", "allegretto", "allegro", "vivace", "vivacissimo", "presto", "prestissimo", "maestoso",
-            "energico", "sostenuto", "adagetto", "adagietto", "animato", "agitato", "cantabile", "andante", "comodo",
+            "energico", "sostenuto", "adagetto", "adagietto", "animato", "agitato", "cantabile", "comodo",
         ]
         let qualifiers: Set<String> = [
             "assai", "molto", "non", "troppo", "ma", "poco", "con", "moto", "brio", "fuoco", "e",
-            "sempre", "espressivo", "tranquillo", "quasi", "più", "piu", "poco", "un", "vivamente", "rubato", "alla",
+            "sempre", "espressivo", "tranquillo", "quasi", "più", "piu", "un", "vivamente", "rubato", "alla",
             "breve",
         ]
         guard words.contains(where: known.contains),
@@ -75,17 +75,23 @@ extension Lesson {
         tempoQuarter = Int(mark.quarterRate.rounded())
     }
     func recentTempo(_ attempts: [Attempt]) -> Int? {
-        let same = attempts.filter { a in
-            if let ref = a.scoreID { return ref == id }
-            return !isImport && a.lesson == Lesson.library.firstIndex(where: { $0.id == id }) && a.lesson != nil
+        // Select the newest *usable* observation. An out-of-range
+        // guess or a different score must not hide an earlier good take.
+        let index = isImport ? nil : Lesson.library.firstIndex { $0.id == id }
+        var latest: (date: Date, bpm: Int)?
+        for a in attempts {
+            if let ref = a.scoreID {
+                guard ref == id else { continue }
+            } else {
+                guard let index, index == a.lesson else { continue }
+            }
+            guard let speed = a.speed, (1...999).contains(speed), !a.hits.isEmpty,
+                a.grid.denominator > 0, latest.map({ a.date > $0.date }) ?? true
+            else { continue }
+            let bpm = (Double(speed) * a.grid.quarterUnits * Double(denominator) / 4).rounded()
+            if (25...240).contains(bpm) { latest = (a.date, Int(bpm)) }
         }
-        guard
-            let a = same.filter({ $0.speed != nil && !$0.hits.isEmpty && $0.grid.denominator > 0 })
-                .max(by: { $0.date < $1.date }),
-            let speed = a.speed, speed > 0 && speed <= 999
-        else { return nil }
-        let value = Int((Double(speed) * a.grid.quarterUnits * Double(denominator) / 4).rounded())
-        return (25...240).contains(value) ? value : nil
+        return latest?.bpm
     }
 }
 

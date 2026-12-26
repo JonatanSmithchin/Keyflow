@@ -102,6 +102,17 @@ extension TestHarness {
         unknown.speed = nil
         unknown.date = other.date
         check(base.recentTempo([other, unknown, a]) == 180, "latest usable take of this score with unit conversion")
+        var tooFast = a
+        tooFast.date = a.date.addingTimeInterval(30)
+        tooFast.speed = 120
+        var recent = a
+        recent.date = a.date.addingTimeInterval(5)
+        recent.speed = 48
+        check(
+            base.recentTempo([tooFast, recent, a]) == 144 && base.recentTempo([a, recent, tooFast]) == 144,
+            "ignore out-of-range converted tempo even on a newer take")
+        recent.hits = []
+        check(base.recentTempo([tooFast, recent]) == nil, "empty take and unusable rate do not set a tempo")
         a.scoreID = nil
         check(base.recentTempo([other, unknown, a]) == nil, "no match by unstable import index")
         let m = Studio()

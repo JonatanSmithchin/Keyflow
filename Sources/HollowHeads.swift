@@ -183,7 +183,7 @@ enum HollowHeads {
                         }
                     }
                     added += chord
-                    reasons[bar.bar] = "从原图补读了\(hand.rawValue)的 \(found.count) 个空心符头，请核对音高和时值"
+                    ScoreAudit.add("从原图补读了\(hand.rawValue)的 \(found.count) 个空心符头，请核对音高和时值", at: bar.bar, to: &reasons)
                 }
             }
         }
@@ -207,7 +207,7 @@ enum HollowHeads {
             let choices = notes.indices.filter { i in
                 let a = notes[i]
                 return a.hand == n.hand && abs(a.beat + a.length - n.beat) < 0.002 && a.position == n.position
-                    && !a.signs.contains(.staccato) && !a.tieOut && abs(a.pitch - n.pitch) <= 2
+                    && !a.detached && !a.tieOut && abs(a.pitch - n.pitch) <= 2
             }
             guard choices.count == 1, let i = choices.first, clef == lesson.clef(for: n.hand, at: notes[i].beat)
             else { return }

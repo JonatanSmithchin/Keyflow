@@ -11,6 +11,8 @@ import Foundation
         }
     }
     @MainActor static func main() async throws {
+        harmonyExamples()
+        await harmonyPlayback()
         for beats in [2, 3, 4] {
             for type in Pattern.allCases {
                 let grid = Grid(beats: beats, pattern: type)
@@ -273,6 +275,9 @@ import Foundation
         a3.shutdown()
         if let i = CommandLine.arguments.firstIndex(of: "--reference"), i + 1 < CommandLine.arguments.count {
             try await checkReferenceScore(CommandLine.arguments[i + 1])
+        }
+        if let i = CommandLine.arguments.firstIndex(of: "--navigation"), i + 1 < CommandLine.arguments.count {
+            try await checkNavigationScore(CommandLine.arguments[i + 1])
         }
         checkPlayback()
         try await checkDailyPractice(url.appendingPathComponent("DailyPractice"))

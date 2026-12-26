@@ -88,6 +88,67 @@ extension CodecTests {
         try check(five, actual: 5, count: 1)
         try check(implicit, actual: 6, count: 1)
         try check(reduced, actual: 6, count: 1)
+        // An incomplete run of time-modifications is evidence of a scale,
+        // not enough information to invent a printed bracket or attach a
+        // later, unrelated event. Preserve the underlying durations.
+        let half = attack(3, 6, 4, 20, rest: 1, explicit: false)
+        let straight = attack(1, 0, 0, 60, type: "quarter")
+        let split = "</measure><measure number=\"2\">"
+        for body in [half, half + straight, half + attack(3, 3, 2, 20, explicit: false), half + attack(3, 3, 2, 20)] {
+            let damaged = try read(body)
+            precondition(damaged.checkBars == [1], "truncated 6:4 is reviewable")
+            let xml = ScoreCodec.write(damaged)
+            let reopened = try ScoreCodec.musicXML(xml, title: "boundary")
+            for view in [damaged, reopened] {
+                let rhythms = (view.parts.compactMap(\.rhythm) + view.restMarks.compactMap(\.rhythm))
+                    .filter { $0.modification == TupletRatio(6, 4) }
+                precondition(
+                    rhythms.count == 3 && rhythms.allSatisfy { $0.groups.isEmpty && $0.elapsed == QuarterSpan(1, 3) })
+                precondition(view.checkBars == [1])
+            }
+            precondition(!String(decoding: xml, as: UTF8.self).contains("<tuplet-number>6</tuplet-number>"))
+        }
+        let crosses = try read(half + split + half, 1)
+        precondition(crosses.checkBars.isEmpty)
+        try check(crosses, actual: 6, count: 1)
+        let cutAtBoundary = try read(half + split + straight, 1)
+        precondition(cutAtBoundary.checkBars == [1] && cutAtBoundary.parts.last?.rhythm?.groups.isEmpty == true)
+        let balanced = try read(
+            half + "<backup><duration>60</duration></backup>"
+                + attack(3, 3, 2, 20, explicit: false, voice: 3, staff: 2) + half)
+        precondition(balanced.checkBars.isEmpty)
+        try check(balanced, actual: 6, count: 1)
+        print(
+            "PASS incomplete implicit tuplets, interruption, valid continuation over a barline and concurrent voice")
+        // Two half-length endpoints are one written unit of a triplet.
+        // Test both the full and reduced cumulative time modifications.
+        for (actual, normal) in [(6, 2), (3, 1)] {
+            let edges = ["start", "stop"].enumerated()
+                .map { i, kind in
+                    let glyph = "<notations><ornaments><tremolo type=\"\(kind)\">2</tremolo></ornaments></notations>"
+                    return attack(1, actual, normal, 20, explicit: false, type: "quarter")
+                        .replacingOccurrences(of: "</note>", with: glyph + "</note>")
+                        .replacingOccurrences(of: "<step>D", with: i == 0 ? "<step>F" : "<step>A")
+                }
+                .joined()
+            let source = try read(edges + attack(2, 3, 2, 40, explicit: false, type: "quarter"))
+            let restored = try ScoreCodec.musicXML(ScoreCodec.write(source), title: "tuplets with repeated strokes")
+            for score in [source, restored] {
+                precondition(score.checkBars.isEmpty && score.unresolvedTremolos.isEmpty)
+                let group = score.parts.compactMap { $0.rhythm?.groups.first }
+                precondition(group.count == 4 && Set(group.map(\.id)).count == 1)
+                precondition(group.allSatisfy { $0.ratio == TupletRatio(3, 2) })
+                precondition(group.filter(\.start).count == 1 && group.last?.stop == true)
+                precondition(score.parts.first?.rhythm?.modification == TupletRatio(actual, normal))
+                let midi = try MIDIFile.read(MIDIFile.score(score), title: "pulses")
+                let pulses = score.measured(score.playable(.right))
+                for part in [pulses, midi.parts] {
+                    precondition(part.map(\.pitch) == [65, 69, 65, 69, 62, 62])
+                    precondition(part.map { Int(($0.beat * 10080).rounded()) } == [0, 1680, 3360, 5040, 6720, 13440])
+                }
+            }
+        }
+        print("PASS paired tremolo inside a triplet, 6:2 and 3:1 scales, XML and MIDI")
         let silence = try read(attack(6, 6, 4, 20, rest: 2))
         try check(silence, actual: 6, count: 1)
         let back = try ScoreCodec.musicXML(ScoreCodec.write(silence), title: "Rest")

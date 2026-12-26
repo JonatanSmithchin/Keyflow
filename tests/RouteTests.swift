@@ -2,6 +2,7 @@ import Foundation
 
 extension TestHarness {
     @MainActor static func checkRoutes(_ root: URL) throws {
+        checkPrintedNavigation()
         func barline(_ left: Bool, _ text: String) -> String {
             "<barline location=\"\(left ? "left" : "right")\">\(text)</barline>"
         }
@@ -135,5 +136,47 @@ extension TestHarness {
             pedals.map(\.time) == [1, 6, 7, 10] && pedals.map(\.down) == [true, false, true, false],
             "reset pedal at jump")
         print("PASS play order, repeat counts, endings, D.C., D.S., Coda, Fine, reset, seek, pickups, CC64 and MIDI")
+    }
+}
+
+extension TestHarness {
+    static func checkPrintedNavigation() {
+        let row = PrintedSystem(id: 0, top: 10, bottom: 19, edge: [0, 32, 64], lo: 0, hi: 30)
+        func glyph(_ code: Int, _ x: Double, _ y: Double = 10) -> PrintGlyph {
+            PrintGlyph(code: code, x: x, y: y, size: 4)
+        }
+        func dots(_ code: Int, _ x: Double) -> [PrintGlyph] {
+            [9.5, 10.5, 18.5, 19.5].map { glyph(code, x, $0) }
+        }
+        func event(_ x: Double, _ dot: Bool = false) -> PrintedEvent {
+            PrintedEvent(
+                x: x, y: 10, glyphs: [glyph(0xe0a4, x - 0.6, 9.5)], duration: dot ? 1.5 : 1, stem: nil,
+                stemUp: true, flags: 0, small: false, rest: false, dot: dot, hand: .right)
+        }
+        func read(_ glyphs: [PrintGlyph], _ bar: Int = 1, _ dotted: Bool = false) -> [NavigationMark.Kind] {
+            let a = row.edge[bar - 1]
+            let parsed = VectorDecoder.printedNavigation(
+                glyphs, row: row, bar: bar, from: a, to: row.edge[bar],
+                events: [event(a + 8), event(a + 27, dotted)])
+            check(parsed.allSatisfy { $0.bar == bar }, "printed marks belong to the intended bar")
+            return parsed.map(\.kind)
+        }
+        for code in [0xe1e7, 0xe044] {
+            check(read(dots(code, 2) + dots(code, 30)) == [.forward, .backward], "pair of repeat columns")
+            check(read(Array(dots(code, 30).prefix(2))).isEmpty, "dots on one staff")
+            check(read(dots(code, 22)).isEmpty, "inside the music")
+        }
+        check(read([glyph(0xe043, 2), glyph(0xe043, 2, 19)]) == [.forward], "one double-dot glyph per staff")
+        check(read(dots(0xe1e7, 28), 1, true).isEmpty, "dotted chord belongs to the note, even near the barline")
+        check(read(dots(0xe044, 28), 1, true) == [.backward], "distinct repeat glyph after dotted chord")
+        check(read([glyph(0xe040, 0), glyph(0xe041, 32)]) == [.forward, .backward], "repeat on boundary itself")
+        check(
+            read([glyph(0xe042, 32)]) == [.backward] && read([glyph(0xe042, 32)], 2) == [.forward],
+            "double repeat gives two different bars")
+        check(
+            read([glyph(0xe045, 26), glyph(0xe046, 12), glyph(0xe047, 4), glyph(0xe048, 9)]) == [
+                .dalSegno, .daCapo, .segno, .coda,
+            ], "dedicated navigation glyphs")
+        check(read([glyph(0xe04a, 2), glyph(0xe049, 29)]) == [.segno, .coda], "alternate navigation glyphs")
     }
 }

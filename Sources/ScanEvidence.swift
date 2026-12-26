@@ -164,7 +164,7 @@ enum CrossStaff {
                                         notes[$0].voice != last.voice && notes[$0].position == last.position + 1
                                             && abs(notes[$0].beat - last.beat) < 0.001
                                             && abs(notes[$0].beat + notes[$0].length - end) < 0.001
-                                            && !notes[$0].tieOut && !notes[$0].signs.contains(.staccato)
+                                            && !notes[$0].tieOut && !notes[$0].detached
                                     }),
                                     let target = byBar[bar + 1]?
                                         .first(where: {
@@ -213,7 +213,7 @@ enum CrossStaff {
         }
         guard !changed.isEmpty else { return }
         l.engraved = notes
-        for bar in changed { reasons[bar] = "按谱间斜线把高音谱表的下声部交给左手，请核对分手" }
+        for bar in changed { ScoreAudit.add("按谱间斜线把高音谱表的下声部交给左手，请核对分手", at: bar, to: &reasons) }
         l.reviewReasons = reasons
         l.warnings.append("检测到 \(changed.count) 个跨谱表小节，已标出需要核对的左右手分配。")
     }
@@ -383,8 +383,7 @@ struct ScanInk {
                     .sorted { $0.beat < $1.beat }
                 lines[i].measures[j].slots = proposal.slots
                 lines[i].measures[j].opticalHeads = proposal.bar.notes.count
-                reasons[bar] = "疑似彩笔批注误作音符，已按双手符头位置对齐，请核对音高和节拍"
-                l.warnings.append("第 \(bar) 小节已排除一处疑似批注，请与原谱核对。")
+                ScoreAudit.add("疑似彩笔批注误作音符，已按双手符头位置对齐，请核对音高和节拍", at: bar, to: &reasons)
                 l.caption = "五线谱识别 · \(l.bars) 小节 · \(l.parts.count) 个音"
             }
         }

@@ -11,7 +11,8 @@ struct PanelView: View {
         case .microphone: return "麦克风单音练习"
         case .settings: return "Mac 声音"
         case .report: return "练习复盘"
-        case .tonality, .takeTonality: return "调性分析"
+        case .harmony: return "试试和弦"
+        case .takeTonality: return "调性分析"
         case .lessons: return "选择练习"
         case .help: return "练习指南"
         case .importing: return "导入乐谱"
@@ -33,8 +34,10 @@ struct PanelView: View {
             case .range: RangePanel(m: m, first: m.startBar, last: m.endBar)
             case .rhythm: RhythmSettings(m: m, draft: m.grid)
             case .report: Report(m: m)
-            case .tonality, .takeTonality:
-                TonalityPanel(m: m, fromReport: p == .takeTonality).id(m.tonalitySession)
+            case .harmony:
+                if let context = m.harmonyContext { HarmonyPanel(m: m, context: context).id(context.id) }
+            case .takeTonality:
+                TonalityPanel(m: m, fromReport: true).id(m.tonalitySession).frame(height: 410)
             case .importing: EmptyView()
             case .device: Devices(m: m)
             case .microphone: MicPanel(m: m)
@@ -44,7 +47,7 @@ struct PanelView: View {
             }
         }
         .padding(25)
-        .frame(width: [.report, .importing, .tonality, .takeTonality].contains(p) ? 800 : p == .rhythm ? 672 : 592)
+        .frame(width: [.report, .importing, .harmony, .takeTonality].contains(p) ? 800 : p == .rhythm ? 672 : 592)
         .background(.white, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
         .background(
             RoundedRectangle(cornerRadius: 22).fill(.white)

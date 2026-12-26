@@ -150,7 +150,10 @@ struct ScoreStage: View {
             }
             .padding(.horizontal, 20).frame(height: compact ? 43 : 49)
             FineLine()
-            if m.style == .roll {
+            if m.style == .tonality {
+                TonalityPanel(m: m, fromReport: false)
+                    .padding(.horizontal, 22).padding(.vertical, compact ? 12 : 20)
+            } else if m.style == .roll {
                 FallingRoll(m: m).clipped()
             } else if m.style == .original, let url = m.originalURL, let rows = m.lesson.systems {
                 OriginalScore(m: m, url: url, rows: rows)
@@ -171,7 +174,7 @@ struct ScoreStage: View {
                 if m.loopBar != nil && !m.mic.armed {
                     Action("全曲", "arrow.uturn.backward", 4, small: true) { m.selectRange(nil) }
                 }
-                if m.style != .roll {
+                if m.style.usesScoreRows {
                     FineLine(vertical: true).frame(height: 19)
                     if m.style == .original {
                         let page = m.lesson.systems?.first(where: { $0.contains(m.nowBar) })?.page ?? 1

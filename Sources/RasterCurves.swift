@@ -256,8 +256,8 @@ struct RasterCurves {
                         zip(voice, voice.dropFirst()).allSatisfy({ abs($0.beat + $0.length - $1.beat) < 0.001 })
                     else { continue }
                     let prev = voice[index - 1]
-                    guard prev.pitch == now.pitch, prev.position == now.position, !prev.signs.contains(.staccato),
-                        !now.signs.contains(.staccato), let x0 = x(prev), let x1 = x(now),
+                    guard prev.pitch == now.pitch, prev.position == now.position, !prev.detached,
+                        !now.detached, let x0 = x(prev), let x1 = x(now),
                         center.x * w > x0, center.x * w < x1, abs(center.y * h - line.staffTop * h) < s * 0.65,
                         let trace = arch(
                             x0, x1, y: y(now), space: s, bases: [0.54, 0.68, 0.83], heights: [0.43, 0.59, 0.72]),
@@ -325,7 +325,7 @@ struct RasterCurves {
                 let y = notes[j]
                 guard x.pitch == y.pitch, x.position == y.position, !x.tieOut, !y.tieIn, x.slurs.isEmpty,
                     y.slurs.isEmpty,
-                    x.graces.isEmpty, y.graces.isEmpty, !x.signs.contains(.staccato), !y.signs.contains(.staccato),
+                    x.graces.isEmpty, y.graces.isEmpty, !x.detached, !y.detached,
                     !first.contains(where: { notes[$0].hand == hand && notes[$0].beat > x.beat }),
                     let left = m.slots.first(where: { abs($0.beat + (t - Double(l.meter)) - x.beat) < 0.001 }),
                     let right = n.slots.first(where: { abs($0.beat) < 0.001 })
@@ -477,8 +477,8 @@ struct RasterCurves {
                         // barline. Still reject polyphony on either endpoint.
                         soundingUntil <= a.beat + 0.001, abs(a.beat + a.length - b.beat) < 0.001,
                         chords[a.beat]?.count == 1, chords[b.beat]?.count == 1,
-                        a.graces.isEmpty, b.graces.isEmpty, !a.signs.contains(.staccato),
-                        !b.signs.contains(.staccato),
+                        a.graces.isEmpty, b.graces.isEmpty, !a.detached,
+                        !b.detached,
                         let left = columns[a.beat], let right = columns[b.beat]
                     else { continue }
                     let clef = l.clef(for: hand, at: a.beat)

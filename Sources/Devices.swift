@@ -91,6 +91,8 @@ struct Devices: View {
             HStack {
                 if m.connected == nil {
                     Action("无数据线练习", "mic", 3) { m.panel = .microphone }
+                        .disabled(m.studyingHarmony)
+                        .help(m.studyingHarmony ? "回到练习页后可用麦克风练单音" : "用麦克风练单音")
                 } else {
                     Action("试听一个音", "speaker.wave.2", 3) {
                         if m.useOutput() { m.audio.test() }

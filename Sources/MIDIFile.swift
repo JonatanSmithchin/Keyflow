@@ -306,14 +306,13 @@ enum MIDIFile {
         for hand in [Hand.right, .left] {
             var events = [Event]()
             let ch: UInt8 = hand == .right ? 0 : 1
-            let notes = lesson.measured(lesson.playable(hand))
             var next = [Int: Int]()
-            for attack in route.attacks(lesson, notes: notes).reversed() {
+            for attack in route.attacks(lesson, hand: hand).reversed() {
                 let start = Int((attack.at * perBeat).rounded())
                 let stop = Int(((attack.at + attack.held(forMIDI: true)) * perBeat).rounded())
                 let end = max(start + 1, min(stop, next[attack.pitch] ?? stop))
                 next[attack.pitch] = start
-                events.append(Event(start, 3, [0x90 | ch, UInt8(attack.pitch), 84]))
+                events.append(Event(start, 3, [0x90 | ch, UInt8(attack.pitch), UInt8(attack.velocity(84))]))
                 events.append(Event(end, 2, [0x80 | ch, UInt8(attack.pitch), 0]))
             }
             for sign in route.pedals(lesson, seconds: perBeat) where !events.isEmpty {

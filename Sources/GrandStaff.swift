@@ -116,11 +116,12 @@ struct GrandStaff: View {
             }
             g.label(hand == .right ? "右" : "左", x: max(8, x0 - 17), y: mid, size: 13, color: tint, weight: .bold)
             if map.staff { drawChanges(&g, map, hand) }
-            drawContent(&g, map, hand, current, results)
+            let beams = BeamLayout.groups(map.groups[hand] ?? [], map)
+            let tuplets = map.staff ? TupletLayout.groups(map, hand: hand, beams: beams) : []
+            drawContent(&g, map, hand, current, results, beams, tuplets)
             if map.staff {
                 drawConnections(&g, map, hand)
-                let beams = BeamLayout.groups(map.groups[hand] ?? [], map)
-                drawTuplets(&g, map, hand, beams)
+                drawTuplets(&g, map, tuplets)
             }
         }
         if map.staff {
@@ -148,7 +149,8 @@ struct GrandStaff: View {
         if map.staff && !map.navigation.isEmpty { drawNavigation(&ctx, map) }
     }
     private func drawContent(
-        _ g: inout GraphicsContext, _ map: LineMap, _ hand: Hand, _ current: Double, _ results: [Int: Bool]
+        _ g: inout GraphicsContext, _ map: LineMap, _ hand: Hand, _ current: Double, _ results: [Int: Bool],
+        _ beams: [Int: BeamLayout], _ tuplets: [TupletLayout]
     ) {
         let tint = Ink.hand(hand)
         let s = map.spacing
@@ -156,7 +158,24 @@ struct GrandStaff: View {
         let groups = map.groups[hand] ?? []
         var priorAlter = [Int: Int]()
         var bar = -1
-        let beams = BeamLayout.groups(groups, map)
+        let margin = cap(map.height * 0.051, 5.8, 11.5)
+        let y = hand == .right ? margin : map.height - margin
+        let edge = map.lead + (map.end - map.start) * map.unit
+        var captions = [StaffCaption]()
+        var text = [(GraphicsContext.ResolvedText, Double)]()
+        var reserved = [ClosedRange<Double>]()
+        if map.staff && hand == .left {
+            for pedal in map.pedals {
+                let x = pedal.beat >= map.end ? edge - s : map.x(pedal.beat)
+                let half = max(6, 0.8 * s) * (pedal.kind == .start ? 2 : 1)
+                reserved.append((x - half)...(x + half))
+            }
+        }
+        for tuplet in tuplets where abs(tuplet.y - y) < max(10, s * 1.55) {
+            let center = (tuplet.x0 + tuplet.x1) / 2
+            let half = tuplet.bracket ? abs(tuplet.x1 - tuplet.x0) / 2 : max(6, Double(tuplet.label.count) * s)
+            reserved.append((center - half)...(center + half))
+        }
         for (i, group) in groups.enumerated() {
             let now = Int(group.beat) / map.beats
             if bar != now || map.keyChanges.contains(where: { abs($0.beat(map.beats) - group.beat) < 0.00001 }) {
@@ -185,8 +204,6 @@ struct GrandStaff: View {
                     showRegister
                     ? extreme.map { $0.printedName }.joined(separator: "·")
                     : group.label(compact: map.height < 111)
-                let margin = cap(map.height * 0.051, 5.8, 11.5)
-                let y = hand == .right ? margin : map.height - margin
                 let safe = beam.map { abs($0.y - y) > s * 1.4 } ?? true
                 let crowded = map.arcs.contains { arc in
                     arc.kind != .tie && arc.from.hand == hand && arc.from.beat <= group.beat
@@ -199,10 +216,16 @@ struct GrandStaff: View {
                     // Keep register labels readable beside a fermata or a trill.
                     let dx = hasMark && showRegister ? max(19, 2.7 * s + 3 * Double(mark.count)) : 0
                     let tx = x + dx + 12 < map.lead + (map.end - map.start) * map.unit ? x + dx : x - dx
-                    c.label(
-                        mark, x: tx, y: y,
-                        size: map.height < 134 ? 9.8 : group.room < 52 || map.height < 218 ? 10.5 : 12.5,
-                        color: highlighted ? tint : Ink.muted, weight: .semibold)
+                    let size: Double = map.height < 134 ? 9.8 : group.room < 52 || map.height < 218 ? 10.5 : 12.5
+                    let label = c.resolve(
+                        Text(mark)
+                            .font(.system(size: size, weight: .semibold, design: .rounded).monospacedDigit())
+                            .foregroundColor(highlighted ? tint : Ink.muted))
+                    let width = label.measure(in: CGSize(width: 4096, height: 32)).width
+                    let level = extreme.map { abs(map.level($0)) }.max() ?? 0
+                    let priority = (highlighted ? 1000 : 0) + level + (group.beat == group.beat.rounded() ? 1 : 0)
+                    captions.append(.init(x: tx, width: width, priority: priority))
+                    text.append((label, c.opacity))
                 }
             }
             if map.staff && group.notes.contains(where: { $0.signs.contains(.arpeggiate) }) {
@@ -333,6 +356,11 @@ struct GrandStaff: View {
                     }
                 }
             }
+        }
+        for (i, tx) in StaffCaption.positions(captions, within: (map.lead - 8)...(edge + 10), reserved: reserved) {
+            var layer = g
+            layer.opacity = text[i].1
+            layer.draw(text[i].0, at: CGPoint(x: tx, y: y))
         }
         for r in map.rests where r.hand == hand {
             let full = r.fullBar == true || r.length == Double(map.beats)
