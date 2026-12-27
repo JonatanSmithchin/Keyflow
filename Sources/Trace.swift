@@ -210,7 +210,8 @@ struct Trace: View {
         }
         if g.visible.isEmpty && g.gaps.isEmpty && !review {
             ctx.label(
-                "按下第一个音，从你的速度开始", x: w / 2, y: base / 2 + 15, size: 18, color: white.opacity(0.75), weight: .medium)
+                m.freePlay ? "自由弹奏 · 不计分" : "按下第一个音，从你的速度开始", x: w / 2, y: base / 2 + 15,
+                size: 18, color: white.opacity(0.75), weight: .medium)
         }
         if m.playing || (m.live && !m.hits.isEmpty) {
             let x = g.x(m.playBeat)

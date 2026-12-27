@@ -1,5 +1,15 @@
 import Foundation
 
+/// A substitution stays provisional until the next attack can distinguish it
+/// from an insertion or deletion. Never copy the full performance or audio state.
+struct ScoreCheckpoint {
+    let cursor: Int
+    let pending: [Int: Hit]
+    let follower: Follower
+    let hitIndex: Int
+    let omissionCount: Int
+}
+
 /// Score following has two policies. In rehearsal a wrong key leaves the target
 /// pending. In a continuous take, use prior key timestamps to align substitutions
 /// and omissions. A timer never advances the score without a new input.
@@ -54,6 +64,119 @@ import Foundation
             cursor += 1
         }
     }
+
+    /// Restore score and clock together. Reassigning a key must never play it
+    /// again, reorder note-offs or change the actual performance timestamps.
+    func realignScore(_ pitch: Int, at time: Double) -> Bool {
+        guard continuous, let last = checkpoints.last, let previous = hits.last else { return false }
+        let list = steps
+        let end = targetEnd
+        // A correct chord member may arrive between a stray attack and the
+        // note it displaced. Retain those members and their original timing.
+        let wrong = hits[last.hitIndex]
+        if time - wrong.time < 0.18, previous.group == wrong.group,
+            list[last.cursor].keys.count > 1, wrong.expected == pitch,
+            hits.count > last.hitIndex + 1
+        {
+            cursor = last.cursor
+            pending = last.pending
+            for hit in hits[(last.hitIndex + 1)...] where hit.group == wrong.group {
+                if let key = hit.expected { pending[key] = hit }
+            }
+            markExtra(last.hitIndex)
+            checkpoints.removeAll()
+            return true
+        }
+        guard last.hitIndex == hits.count - 1, time - previous.time < 3,
+            !needed.contains(where: { $0.pitch == pitch })
+        else {
+            // Keep the provisional assignment through the rest of this chord.
+            if time - wrong.time >= 0.18 || cursor != last.cursor { checkpoints.removeAll() }
+            return false
+        }
+        if cursor == end && repeatsSelection && held.isEmpty && !pedalDown,
+            list[targetStart].keys.contains(where: { $0.pitch == pitch })
+        {
+            return false
+        }
+
+        // If A–B–A is played as B–A, two matching onsets at normal spacing
+        // favor a missing A. A quick retrigger instead favors an extra B.
+        let turn =
+            last.cursor + 2 < end && time - previous.time >= 0.18
+            && list[last.cursor + 1].keys.contains { $0.pitch == previous.pitch }
+            && list[last.cursor + 2].keys.contains { $0.pitch == pitch }
+        if !turn,
+            let saved = checkpoints.last(where: { state in
+                state.pending[pitch] == nil && list[state.cursor].keys.contains { $0.pitch == pitch }
+                    && hits[state.hitIndex...].allSatisfy(\.pitchMiss)
+            })
+        {
+            restoreCheckpoint(saved)
+            for index in saved.hitIndex..<hits.count { markExtra(index) }
+            if pending.isEmpty { checkRecoveredTime(time) }
+            return true
+        }
+
+        // Two pitches in score order are evidence for a skipped group even
+        // before tempo is known, or when the player didn't leave a gap.
+        guard last.cursor + 1 < end else { return false }
+        for i in (last.cursor + 1)..<min(end, last.cursor + 4) {
+            let step = list[i]
+            guard let note = step.keys.first(where: { $0.pitch == previous.pitch }) else { continue }
+            let sameChord =
+                time - previous.time < 0.18 && pitch != previous.pitch
+                && step.keys.contains { $0.pitch == pitch }
+            let nextGroup =
+                i + 1 < end && time - previous.time >= 0.054
+                && list[i + 1].keys.contains { $0.pitch == pitch }
+            guard sameChord || nextGroup else { continue }
+            restoreCheckpoint(last)
+            advancePastUnplayed(i)
+            checkRecoveredTime(previous.time)
+            var aligned = scoreAttack(note, pitch: previous.pitch, time: previous.time)
+            aligned.id = previous.id
+            aligned.velocity = previous.velocity
+            aligned.channel = previous.channel
+            aligned.acoustic = previous.acoustic
+            aligned.duration = previous.duration
+            hits[last.hitIndex] = aligned
+            pending[note.pitch] = aligned
+            if !sameChord { advancePastUnplayed(i + 1) }
+            return true
+        }
+        return false
+    }
+    private func markExtra(_ index: Int) {
+        var extra = hits[index]
+        extra.expected = nil
+        extra.extra = true
+        extra.hand = nil
+        extra.error = nil
+        extra.group = -index - 1
+        extra.beat = steps[cursor].beat
+        hits[index] = extra
+    }
+    private func restoreCheckpoint(_ state: ScoreCheckpoint) {
+        checkpoints.removeAll(keepingCapacity: true)
+        cursor = state.cursor
+        pending = state.pending
+        follower = state.follower
+        bpm = follower.bpm
+        omissions.removeLast(omissions.count - state.omissionCount)
+    }
+    private func checkRecoveredTime(_ time: Double) {
+        guard follower.slot >= 0 else { return }
+        if let period = follower.period {
+            let distance = follower.at(cursor - targetStart) - follower.at(follower.slot)
+            let delta = time - (follower.expectedTime + distance * period)
+            if abs(delta) <= max(0.09, 0.4 * period * min(1, distance)) { return }
+        }
+        // A compressed skip or an extra beat changes phase. Relearn from
+        // here rather than penalizing the next several correctly played notes.
+        follower.restartTiming()
+        bpm = nil
+    }
     /// Grace keys sound and remain in a take, but never set the tempo,
     /// satisfy the principal attack or cause an omission in continuous mode.
     func optionalGrace(_ p: Int, _ t: Double) -> Hit? {
@@ -76,12 +199,13 @@ import Foundation
         }
         return nil
     }
-    func acceptScoreKey(_ p: Int, _ t: Double) -> Hit {
-        let next = lookAhead(p, t)
+    func acceptScoreKey(_ p: Int, _ t: Double, recoveredFrom: Int?) -> Hit {
+        let next = recoveredFrom == nil ? lookAhead(p, t) : cursor
         if next > cursor { advancePastUnplayed(next) }
         let step = steps[cursor]
         let choices = needed
         let exact = choices.first { $0.pitch == p }
+        if exact != nil && checkpoints.last?.cursor != cursor { checkpoints.removeAll(keepingCapacity: true) }
         let goal = exact ?? choices.min { abs($0.pitch - p) < abs($1.pitch - p) }
         let nearPrevious = follower.last != nil && t - follower.previousTime < 0.054 && pending.isEmpty
         if exact == nil && (!continuous || nearPrevious) {
@@ -96,25 +220,17 @@ import Foundation
         guard let match = goal else {
             return Hit(pitch: p, time: t, beat: step.beat, group: -hits.count - 1, extra: true)
         }
-        let first = pending.values.min(by: { $0.time < $1.time })
-        var h: Hit
-        if let first {
-            h = first
-            h.id = UUID()
-            h.pitch = p
-            h.time = t
-            h.error = first.error.map { $0 + Int(((t - first.time) * 1000).rounded()) }
-        } else {
-            let skip = max(0, cursor - targetStart - follower.slot - 1)
-            h = follower.add(p, t, skipping: skip)
-            bpm = follower.bpm
+        if continuous && exact == nil {
+            checkpoints.append(
+                ScoreCheckpoint(
+                    cursor: cursor, pending: pending, follower: follower, hitIndex: hits.count,
+                    omissionCount: omissions.count))
+            if checkpoints.count > 2 { checkpoints.removeFirst() }
         }
-        h.beat = step.beat
-        h.hand = match.hand
-        h.expected = match.pitch
-        h.slotLength = match.length
+        let first = pending.isEmpty
+        let h = scoreAttack(match, pitch: p, time: t)
         pending[match.pitch] = h
-        if first == nil && playOther && hands != .both { playAccompaniment(step.beat) }
+        if first && playOther && hands != .both && (recoveredFrom ?? -1) < cursor { playAccompaniment(step.beat) }
         if step.keys.allSatisfy({ pending[$0.pitch] != nil }) {
             cursor += 1
             pending.removeAll()
@@ -130,6 +246,37 @@ import Foundation
             }
         }
         return h
+    }
+    private func scoreAttack(_ note: StaffNote, pitch: Int, time: Double) -> Hit {
+        var hit: Hit
+        if let first = pending.values.min(by: { $0.time < $1.time }) {
+            hit = first
+            hit.id = UUID()
+            hit.pitch = pitch
+            hit.time = time
+            hit.error = first.error.map { $0 + Int(((time - first.time) * 1000).rounded()) }
+        } else {
+            let skip = max(0, cursor - targetStart - follower.slot - 1)
+            // Two large, same-direction offsets on otherwise matching pitches
+            // indicate a phase shift. A single early/late note is still graded.
+            if continuous, pitch == note.pitch, skip == 0, let period = follower.period,
+                let last = follower.last, let error = last.error
+            {
+                let gap = follower.at(follower.slot + 1) - follower.at(follower.slot)
+                let delta = time - follower.expectedTime - gap * period
+                let limit = max(0.1, period * min(1, gap) * 0.45)
+                if abs(Double(error)) > limit * 1000 && abs(delta) > limit && delta * Double(error) > 0 {
+                    follower.restartTiming()
+                }
+            }
+            hit = follower.add(pitch, time, skipping: skip)
+            bpm = follower.bpm
+        }
+        hit.beat = note.beat
+        hit.hand = note.hand
+        hit.expected = note.pitch
+        hit.slotLength = note.length
+        return hit
     }
     struct PracticeTarget {
         let bar: Int

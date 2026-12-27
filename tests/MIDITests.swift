@@ -95,6 +95,12 @@ import Foundation
         precondition(bench.testKeys.isEmpty && bench.lastInput == nil && bench.calibrationProblem == nil)
         bench.inputChanged([source], live: source, error: nil)
         precondition(bench.signal.received == 0 && !bench.signal.pedalPressed)
+        bench.panel = nil
+        deliver(.down, 48, 96)
+        deliver(.pedal, 64, 127)
+        precondition(bench.freeKeys == [60] && bench.pedalDown && !bench.live)
+        bench.inputChanged([], live: nil, error: nil)
+        precondition(bench.freeKeys.isEmpty && !bench.pedalDown && bench.saved.isEmpty)
         bench.shutdown()
         print(
             "PASS input diagnostics, calibration, replug reset, channel conflict, silent test, headphone swap and race"
@@ -112,6 +118,7 @@ import Foundation
             off)
         let unpacked = KeyMessage.messages(&list)
         precondition(unpacked.count == 7)
+        model.armPractice()
         precondition(MIDIReceivedEventList(src, &list) == noErr)
         let until = Date(timeIntervalSinceNow: 1.5)
         while events.count < 7 && Date() < until { RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.025)) }
@@ -148,6 +155,12 @@ import Foundation
             }
             precondition(events.count == expected)
         }
+        send(pairs)
+        precondition(model.freeKeys == [48, 60] && model.pedalDown && !model.live && !model.practiceArmed)
+        send(off)
+        precondition(model.freeKeys.isEmpty && !model.pedalDown && model.panel == nil)
+        precondition(model.saved.map(\.id) == [recorded.id] && model.hits.map(\.id) == recorded.hits.map(\.id))
+        print("PASS unarmed private MIDI chord and pedal leave the recorded take untouched")
         model.studyHarmony()
         model.harmonyPlayer.play(HarmonyExercise(key: HarmonyExercise.cMajor).pair(for: 1), on: model)
         precondition(model.harmonyPlayer.index == 1)

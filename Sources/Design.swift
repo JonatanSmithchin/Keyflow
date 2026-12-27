@@ -117,6 +117,7 @@ struct Tag: View {
 struct Segment: View {
     let titles: [String]
     let current: Int
+    var compact = false
     var set: (Int) -> Void
     var body: some View {
         HStack(spacing: 2) {
@@ -126,7 +127,7 @@ struct Segment: View {
                 } label: {
                     Text(titles[i]).font(.system(size: 13, weight: .semibold)).fixedSize()
                         .foregroundStyle(current == i ? Ink.brand : Ink.muted)
-                        .frame(minWidth: 37).padding(.horizontal, 10).frame(height: 29)
+                        .frame(minWidth: compact ? 30 : 37).padding(.horizontal, compact ? 5 : 10).frame(height: 29)
                         .background(
                             RoundedRectangle(cornerRadius: 7).fill(current == i ? .white : Color.clear)
                                 .shadow(color: .black.opacity(current == i ? 0.09 : 0), radius: 2, y: 1))

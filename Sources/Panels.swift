@@ -220,8 +220,8 @@ struct Help: View {
     @ObservedObject var m: Studio
     var body: some View {
         Explanation(
-            icon: "keyboard", title: "两手分开练，也可以合练",
-            message: "左手 Z X C V B N M 从 C3 开始，右手 A S D F G H J K 从 C4 开始。五指阶梯的第一组是 Z 和 A 同时按。空格结束。")
+            icon: "keyboard", title: "先自由弹奏，准备好再点「开始练习」",
+            message: "自由弹奏时会自动跟谱，不计分、不留记录。可在谱面下方关闭「自动跟谱」。点「开始练习」后，第一个音起拍。按空格结束，点「复盘」回看。左手 Z 从 C3 开始，右手 A 从 C4 开始。")
         Explanation(icon: "mic", title: "没有数据线也能练单音", message: "点右上角「麦克风」，让琴外放。开启试音后选自由跟拍或一个单音声部。和弦、力度和踏板用 USB-MIDI。")
         Explanation(icon: "metronome", title: "你选节奏，速度由你决定", message: "左上角选择拍号和节奏型。前三个落点用于估速，之后按此前的速度评估。长停顿后重新估速。")
         Explanation(
@@ -230,7 +230,7 @@ struct Help: View {
         Explanation(
             icon: "music.note.list", title: "先听，再弹",
             message: "上排右手、下排左手，分手练可开另一手伴奏。默认弹齐才前进。打开「连续跟弹」可带错继续，复盘标出错音与可能的漏音。")
-        Text("⌘O 导入乐谱。点曲名切换练习、校对和导出。点「展开乐谱」看整页，用 ↑ ↓ 翻行。").font(.system(size: 12)).foregroundStyle(Ink.muted)
+        Text("⌘O 导入乐谱。大谱可选 3、4 或 5 行，用 ↑ ↓ 翻行。点谱行左侧的 ▶ 只听这一行。").font(.system(size: 12)).foregroundStyle(Ink.muted)
         HStack {
             Spacer()
             Action("知道了", "checkmark", 1) { m.panel = nil }
@@ -296,7 +296,8 @@ struct Report: View {
                     m.requestListening()
                 }
             } else {
-                Action("再练一次", "arrow.counterclockwise", 1) { m.reset() }
+                Action("再练一次", "arrow.counterclockwise", 1) { m.armPractice() }
+                    .disabled(m.page == .score && !m.isScoreAvailable)
             }
         }
     }
@@ -317,7 +318,7 @@ struct History: View {
                     Image(systemName: "waveform.path.ecg.rectangle").font(.system(size: 50, weight: .light))
                         .foregroundStyle(Ink.brand)
                     Text("还没有录下练习").font(.system(size: 21, weight: .semibold))
-                    Text("在自由跟拍里弹几个音，按空格结束，就能在这里回听。").foregroundStyle(Ink.muted)
+                    Text("点「开始练习」后弹几个音，按空格结束，就能在这里回听。").foregroundStyle(Ink.muted)
                     Action("去试弹", "pianokeys", 1) { m.navigate(.pulse) }.padding(.top, 8)
                     Spacer()
                 }

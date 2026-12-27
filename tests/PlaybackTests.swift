@@ -126,6 +126,26 @@ extension TestHarness {
         m.advancePlayback(to: 6)
         check(!m.playing && m.clock == nil && !m.pedalDown, "natural completion")
 
+        m.style = .staff
+        m.measuresPerRow = 2
+        m.toggleRowDemo(0)
+        check(m.until == 5 && m.lit == [48, 60] && m.barTimes == [0, 1], "one row keeps the pickup")
+        m.seek(to: 2.03)
+        check(m.pedalDown && m.lit == [48, 61], "row demo retains grace notes and pedal timing")
+        m.toggleRowDemo(1)
+        check(
+            m.until == 6 && !m.pedalDown && m.lit.isEmpty && m.nowBar == 3,
+            "clean pedal and opening rest after switching rows")
+        m.stopReplay()
+        m.changeHands(.left)
+        m.toggleRowDemo(2)
+        check(!m.playing && m.banner != nil && m.startBar == 2, "entirely resting hand leaves practice untouched")
+        m.playOther = true
+        m.toggleRowDemo(2)
+        check(m.lit == [64] && m.nowBar == 5, "row demonstration respects the accompaniment switch")
+        m.stopReplay()
+        m.playOther = false
+        m.changeHands(.both)
         m.navigate(.pulse)
         m.mode = .review
         m.hits = notes
@@ -149,11 +169,14 @@ extension TestHarness {
         m.panel = nil
         m.replay()
         m.dragPlayback(to: 0.52)
-        m.keyDown(63)
+        check(m.pedalDown, "recorded sustain at takeover")
+        m.inputEvent(KeyMessage(kind: .down, number: 63, value: 82, channel: 1, time: m.now))
         m.finishPlaybackDrag()
-        check(m.live && m.hits.count == 1 && m.hits.first?.pitch == 63 && m.lit.isEmpty, "input takes over drag")
-        m.keyUp(63)
-        m.finish(report: false)
+        check(
+            !m.live && !m.playing && m.hits.map(\.id) == ids && m.freeKeys == [63] && m.lit.isEmpty,
+            "unarmed input takes over drag without overwriting the take")
+        m.inputEvent(KeyMessage(kind: .up, number: 63, value: 0, channel: 1, time: m.now))
+        check(m.freeKeys.isEmpty && !m.pedalDown && m.saved.isEmpty, "free MIDI never inherits recorded sustain")
         m.panel = .importing
         let f = m.intake
         f.startEdit(score)

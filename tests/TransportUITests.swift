@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Only send events to a private, never-ordered test window. The system mouse,
+/// Only send events to private, invisible test windows. The system mouse,
 /// keyboard, microphone, MIDI endpoints, sound device and user library are unused.
 @main enum TransportUITests {
     @MainActor static func main() {
@@ -69,5 +69,138 @@ import SwiftUI
         print("PASS native AppKit slider hit testing, click, drag, capture, pause and resume")
         m.stopReplay()
         window.contentView = nil
+        checkRowDemo()
+        checkFullScreenLayout()
+    }
+
+    @MainActor private static func checkFullScreenLayout() {
+        let m = Studio()
+        m.audio.disabled = true
+        m.navigate(.score)
+        m.style = .staff
+        m.measuresPerRow = 2
+        m.changeHands(.right)
+        m.focus = true
+        m.selectReadingRows(4)
+        let owner = PracticeWindow(studio: m)
+        let window = owner.window
+        precondition(window.collectionBehavior.contains(.fullScreenPrimary))
+        let mask = window.contentView!.autoresizingMask
+        precondition(mask.contains([.width, .height]))
+
+        // Observe the size SwiftUI actually used, not just the NSWindow frame.
+        // The test stays in the current Space and never changes the user's desktop.
+        final class Geometry {
+            var size = CGSize.zero
+            func record(_ value: CGSize) { size = value }
+        }
+        let geometry = Geometry()
+        let host = NSHostingView(
+            rootView: GeometryReader { proxy in
+                let _ = geometry.record(proxy.size)
+                Room(m: m)
+            }
+            .ignoresSafeArea())
+        host.sizingOptions = []
+        host.autoresizingMask = mask
+        window.contentView = host
+        window.setFrameOrigin(NSPoint(x: -40000, y: -40000))
+        window.alphaValue = 0
+        window.orderFront(nil)
+        defer { window.orderOut(nil) }
+        host.layoutSubtreeIfNeeded()
+        m.toggleRowDemo(2)
+        m.togglePause()
+        let position = m.progress
+        let first = window.frame
+        func note(_ name: Notification.Name) -> Notification { Notification(name: name, object: window) }
+        func resize(_ size: CGSize) {
+            window.setFrame(NSRect(origin: first.origin, size: size), display: false)
+            owner.windowDidResize(note(NSWindow.didResizeNotification))
+            precondition(host.bounds.size == window.frame.size)
+            precondition(geometry.size == host.bounds.size, "Old-sized score survived the resize callback")
+            precondition(m.rowDemo?.bars == BarRun(5, 6) && m.paused && m.progress == position)
+        }
+        for destination in [CGSize(width: 1470, height: 923), CGSize(width: 1728, height: 1080)] {
+            owner.windowWillEnterFullScreen(note(NSWindow.willEnterFullScreenNotification))
+            resize(destination)
+            owner.windowDidEnterFullScreen(note(NSWindow.didEnterFullScreenNotification))
+            owner.windowWillExitFullScreen(note(NSWindow.willExitFullScreenNotification))
+            resize(first.size)
+            owner.windowDidExitFullScreen(note(NSWindow.didExitFullScreenNotification))
+        }
+        owner.windowWillEnterFullScreen(note(NSWindow.willEnterFullScreenNotification))
+        owner.windowDidFailToEnterFullScreen(window)
+        owner.windowWillExitFullScreen(note(NSWindow.willExitFullScreenNotification))
+        owner.windowDidFailToExitFullScreen(window)
+        m.stopReplay()
+        precondition(m.readingScore && m.readingRows == 4 && m.hands == .right && m.saved.isEmpty)
+        print("PASS synchronous full-screen layout, return, interrupted transitions and paused row preservation")
+    }
+
+    /// Exercise the actual row buttons in the smallest five-row reading window.
+    @MainActor private static func checkRowDemo() {
+        let m = Studio()
+        m.audio.disabled = true
+        m.navigate(.score)
+        var sample = Lesson(title: "Window", caption: "", tempo: 80, targets: (36..<100).map { Target($0, 0) })
+        sample.referenceID = UUID().uuidString
+        m.imported = [sample]
+        m.choose(Lesson.library.count)
+        m.changeHands(.right)
+        m.style = .staff
+        m.measuresPerRow = 3
+        m.focus = true
+        let rect = NSRect(x: 0, y: 0, width: 950, height: 650)
+        let window = NSWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isMovableByWindowBackground = true
+        let host = NSHostingView(rootView: Room(m: m).frame(width: rect.width, height: rect.height))
+        window.contentView = host
+        host.frame = rect
+        // SwiftUI gestures require an ordered window. Keep it transparent,
+        // off screen and dispatch only locally, without moving the pointer.
+        window.setFrameOrigin(NSPoint(x: -40000, y: -40000))
+        window.alphaValue = 0
+        window.orderFront(nil)
+        defer {
+            window.orderOut(nil)
+            window.contentView = nil
+        }
+        func sync() {
+            RunLoop.main.run(until: Date().addingTimeInterval(0.045))
+            host.layoutSubtreeIfNeeded()
+            host.displayIfNeeded()
+        }
+        var counter = 0
+        func tap(_ x: Double, _ y: Double) {
+            counter += 1
+            let time = ProcessInfo.processInfo.systemUptime
+            for down in [true, false] {
+                let event = NSEvent.mouseEvent(
+                    with: down ? .leftMouseDown : .leftMouseUp, location: CGPoint(x: x, y: rect.height - y),
+                    modifierFlags: [], timestamp: time + (down ? 0 : 0.012), windowNumber: window.windowNumber,
+                    context: nil, eventNumber: counter, clickCount: 1, pressure: down ? 1 : 0)!
+                precondition(event.window === window)
+                window.sendEvent(event)
+                sync()
+            }
+        }
+        sync()
+        precondition(m.readingRows == 4)
+        tap(791, 27)
+        precondition(m.readingRows == 5 && m.visibleRows == 5)
+        for style in [ScoreStyle.staff, .number] {
+            m.style = style
+            sync()
+            tap(35, 218)
+            precondition(m.rowDemo?.bars == BarRun(4, 6) && m.nowBar == 4 && m.panel == nil)
+            tap(35, 546)
+            precondition(m.rowDemo?.bars == BarRun(13, 15) && m.nowBar == 13)
+            precondition(m.viewportTop(line: 4, rows: 6, visible: 5) == 0)
+            tap(35, 546)
+            precondition(m.freePlay && m.rowDemo == nil && m.nowBar == 1)
+        }
+        precondition(m.loopBar == nil && m.saved.isEmpty && m.readingRows == 5)
+        print("PASS five-row controls, staff and numbered score row start, switch in place and stop")
     }
 }

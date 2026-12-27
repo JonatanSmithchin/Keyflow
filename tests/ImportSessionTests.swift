@@ -3,6 +3,7 @@ import Foundation
 extension TestHarness {
     @MainActor static func checkReviewNavigation(_ root: URL) throws {
         try checkJoinedReview()
+        try checkMIDIChordEditing()
         try checkCurrentFindings(root.appendingPathComponent("Corrections"))
         let m = Studio()
         m.audio.disabled = true
@@ -111,6 +112,7 @@ extension TestHarness {
         m.panel = nil
         m.style = .number
         m.setPracticeTempo(81)
+        m.armPractice()
         m.keyDown(m.needed.first!.pitch)
         m.finish(report: false)
         m.reset()
@@ -178,6 +180,117 @@ extension TestHarness {
         print(
             "PASS review navigation 6 → 11 → 2, undo, recheck, retained drafts, original pages and in-place editing")
     }
+    @MainActor private static func checkMIDIChordEditing() throws {
+        let m = Studio()
+        m.audio.disabled = true
+        defer { m.shutdown() }
+        m.panel = .importing
+        let f = m.intake
+        let rhythm = Rhythm(unit: .quarter, dots: 1, elapsed: QuarterSpan(3, 2))
+        let root = StaffNote(
+            beat: 1, key: Target(60, 2, 1.5), hand: .right, tieOut: true, voice: 2, rhythm: rhythm,
+            anchor: SourceAnchor(page: 1, x: 0.3, y: 0.4, span: 0.01))
+        let third = StaffNote(beat: 1, key: Target(64, 3, 1.5), hand: .right, voice: 2, rhythm: rhythm)
+        let bass = StaffNote(beat: 1, key: Target(48, 0, 3), hand: .left)
+        let other = StaffNote(beat: 1, key: Target(72, 0, 3), hand: .right)
+        let tail = StaffNote(beat: 2.5, key: Target(60, 0, 1.5), hand: .right, tieIn: true, voice: 2)
+        var score = Lesson(title: "Chord correction", caption: "", tempo: 80, targets: [])
+        score.barCount = 1
+        score.engraved = [bass, root, third, other, tail]
+        score.restMarks = [RestMark(beat: 0, length: 1, hand: .right, voice: 2)]
+        f.startEdit(score)
+        f.select(root)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        let initial = try encoder.encode(f.draft)
+        func undoGesture() throws {
+            f.undo()
+            let restored = try encoder.encode(f.draft)
+            check(
+                f.undoStack.isEmpty && f.selected == root && restored == initial,
+                "one undo restores the complete score, ties, review state and selection")
+        }
+        let base = m.now
+        func midi(_ kind: KeyMessage.Kind, _ pitch: Int, _ t: Double, channel: Int = 1) {
+            m.inputEvent(
+                KeyMessage(kind: kind, number: pitch, value: kind == .down ? 75 : 0, channel: channel, time: base + t)
+            )
+        }
+        func pitches() -> [Int] {
+            f.draft.parts.filter { $0.beat == root.beat && $0.hand == .right && $0.voice == 2 }.map(\.pitch).sorted()
+        }
+
+        f.insert()
+        let added = f.draft.parts.filter { !score.parts.contains($0) }
+        check(
+            added.count == 1 && added.first?.beat == root.beat && added.first?.hand == root.hand
+                && added.first?.voice == root.voice && added.first?.length == root.length
+                && added.first?.rhythm == rhythm
+                && Set(pitches()).count == 3 && score.parts.allSatisfy(f.draft.parts.contains),
+            "plus adds a chord member before the bar end without moving or replacing any note")
+        try undoGesture()
+
+        f.recordingPitch = true
+        midi(.down, 67, 0)
+        check(f.selected?.pitch == 67 && pitches() == [64, 67], "single MIDI note edits immediately")
+        midi(.down, 60, 0.025)
+        midi(.down, 71, 0.05)
+        for pitch in [67, 60, 71] { midi(.up, pitch, 0.15) }
+        check(
+            pitches() == [60, 64, 67, 71] && score.parts.allSatisfy(f.draft.parts.contains),
+            "a chord that includes the old pitch retains its anchor, fingering, tie and other voices")
+        try undoGesture()
+
+        f.recordingPitch = true
+        midi(.down, 64, 1)
+        midi(.down, 67, 1.035)
+        midi(.up, 64, 1.1)
+        midi(.up, 67, 1.15)
+        check(
+            pitches() == [64, 67] && [bass, third, other].allSatisfy(f.draft.parts.contains),
+            "a duplicate first key merges with the existing chord member and only replaces the selected note")
+        try undoGesture()
+
+        for (offset, release, second) in [(2.0, 0.02, 0.04), (3.0, 0.25, 0.20)] {
+            f.recordingPitch = true
+            midi(.down, 62, offset)
+            if release < second { midi(.up, 62, offset + release) }
+            midi(.down, 65, offset + second)
+            if release > second { midi(.up, 62, offset + release) }
+            midi(.up, 65, offset + 0.3)
+            check(pitches() == [64, 65] && f.undoStack.count == 2, "release or a later attack starts a new edit")
+            f.undo()
+            check(f.selected?.pitch == 62 && pitches() == [62, 64], "undo only the second gesture")
+            try undoGesture()
+        }
+        f.recordingPitch = true
+        midi(.down, 62, 4)
+        midi(.down, 62, 4.01, channel: 2)
+        midi(.up, 62, 4.02)
+        midi(.down, 65, 4.04)
+        midi(.up, 62, 4.06, channel: 2)
+        midi(.up, 65, 4.07)
+        check(pitches() == [62, 64, 65], "layered channels hold independently but write each pitch once")
+        try undoGesture()
+
+        var duplicate = root
+        duplicate.key = Target(60, 0, 0.5)
+        duplicate.tieOut = false
+        score.engraved = [bass, root, duplicate, third, other, tail]
+        f.startEdit(score)
+        f.select(root)
+        f.recordingPitch = true
+        midi(.down, 67, 5)
+        midi(.down, 60, 5.04)
+        check(
+            pitches() == [60, 60, 64, 67] && score.parts.allSatisfy(f.draft.parts.contains),
+            "an existing written unison does not prevent restoring the original chord root")
+        f.undo()
+        check(f.undoStack.isEmpty && f.draft.parts == score.parts, "one undo restores the original unison")
+        check(!m.live && m.saved.isEmpty && m.freeKeys.isEmpty, "MIDI corrections never start practice")
+        print("PASS MIDI chord correction, existing tones, independent gestures, same-beat insertion and undo")
+    }
+
     @MainActor static func checkMarkEditing(_ first: Lesson, _ flow: ImportModel) throws {
         flow.startEdit(first)
         let top = first.parts.filter { $0.hand == .right }
@@ -528,12 +641,14 @@ extension TestHarness {
             m.keyUp(pitch, at: base + at + 0.025)
         }
         let pos = m.cursor
+        m.armPractice()
         press(68, 0)
         check(m.cursor == pos && m.hits.last?.grace == true && m.omissions.isEmpty, "ornament is optional")
         press(77, 0.075)
         check(m.cursor == pos + 1 && m.hits.last?.beat == 4 && m.omissions.isEmpty, "principal target still scored")
         m.finish(report: false)
         m.reset()
+        m.armPractice()
         press(77, 1)
         check(m.cursor == pos + 1 && m.omissions.isEmpty && m.hits.count == 1, "grace may be omitted")
         m.finish(report: false)
@@ -563,6 +678,7 @@ extension TestHarness {
         ]
         try restored.storeScore(chord, source: nil)
         restored.banner = nil
+        restored.armPractice()
         let hint = restored.hint
         check(
             ["左手", "右手", "C2", "D♭4", "F6", "F7"].allSatisfy(hint.contains), "all pitches in six-note chord \(hint)")
@@ -756,7 +872,7 @@ extension TestHarness {
             check(f.reviewReason(1) == aligned && f.draft.checkBars == [1], "manual reopen after decoding")
         }
         f.startEdit(original)
-        f.insert()
+        f.insertAfter()
         let fixed = f.reviewReason(1)
         check(
             f.draft.parts.count == 2 && f.timingIssue == nil && f.draft.checkBars == [1]
@@ -764,7 +880,7 @@ extension TestHarness {
             "adding the missing attack resolves both counts but still requires confirmation")
         f.undo()
         check(f.draft.reviewReasons == original.reviewReasons && f.draft.parts == original.parts, "undo insertion")
-        f.insert()
+        f.insertAfter()
         f.confirmBar()
         let studio = Studio()
         studio.audio.disabled = true

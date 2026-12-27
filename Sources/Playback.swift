@@ -189,7 +189,7 @@ extension Studio {
             }
         }
         if page == .score {
-            cursor = targetStart
+            cursor = rowDemo == nil ? targetStart : (events.first?.group ?? 0)
             if frame.attack > 0 { followAttack(events[frame.attack - 1]) }
         }
     }

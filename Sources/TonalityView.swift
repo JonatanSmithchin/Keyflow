@@ -194,7 +194,10 @@ private struct TonalOverview: View {
                     }
                 }
                 .frame(height: 28)
-                TonalStrip(map: map, selected: selected?.id, current: m.live || m.playing ? m.nowBar : nil) {
+                TonalStrip(
+                    map: map, selected: selected?.id,
+                    current: m.live || m.playing || m.freeStep != nil ? m.nowBar : nil
+                ) {
                     region in
                     selected = region
                     proxy.scrollTo(region.id, anchor: .center)

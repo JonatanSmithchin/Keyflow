@@ -126,7 +126,7 @@ extension TestHarness {
         let start = m.now
         pipe.key(70, at: start - 1)
         m.keyDown(38)
-        check(m.hits.isEmpty && !m.live, "no late test buffers or mixed input")
+        check(m.hits.isEmpty && !m.live && m.freeKeys.isEmpty, "no late test buffers or mixed input")
         pipe.key(60, at: start)
         pipe.key(62, at: start + 0.5)
         check(m.live && m.cursor == 2 && m.hits.count == 2 && m.held.isEmpty, "microphone moves score")
@@ -139,7 +139,7 @@ extension TestHarness {
             !m.mic.enabled && pipe.send == nil && m.saved.count == 1 && m.saved[0].name.contains("麦克风"),
             "finish stops microphone")
         pending?(.opened("stale"))
-        check(!m.mic.enabled && !m.live, "stale callback cannot resume")
+        check(!m.mic.enabled && !m.live && !m.practiceArmed && m.panel == nil, "stale callback cannot resume")
         m.open(.microphone)
         m.requestListening()
         pipe.ready()

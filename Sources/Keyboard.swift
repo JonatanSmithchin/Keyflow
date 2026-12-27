@@ -1,5 +1,9 @@
 import SwiftUI
 
+extension Studio {
+    fileprivate var visibleKeys: Set<Int> { held.union(lit).union(freeKeys) }
+}
+
 struct KeyMap {
     let size: CGSize
     let whites: [Int]
@@ -30,9 +34,10 @@ struct Keyboard: View {
     var body: some View {
         GeometryReader { geo in
             let keys = KeyMap(geo.size, m.fullKeys)
-            let active = m.held.union(m.lit)
-            let next = Set((m.page == .score && !m.playing && m.mode != .review) ? m.needed.map(\.pitch) : [])
-            let picked = m.selected?.pitch
+            let active = m.visibleKeys
+            let following = m.page == .score && (m.practiceArmed || m.live || m.mic.armed)
+            let next = Set(following ? m.needed.map(\.pitch) : [])
+            let picked = m.freePlay ? nil : m.selected?.pitch
             Canvas { ctx, size in
                 ctx.box(CGRect(origin: .zero, size: size), Ink.surface)
                 for p in keys.whites + keys.blacks {
@@ -43,7 +48,6 @@ struct Keyboard: View {
                     let want = next.contains(p) || picked == p
                     let c = m.handFor(p)
                     let accent = Ink.hand(c)
-                    let tint: Color = m.hits.last?.pitchMiss == true && m.held.contains(p) ? Ink.late : accent
                     let path = Path(roundedRect: r, cornerRadius: black ? 4 : 5)
                     let top: Color =
                         down
@@ -53,7 +57,7 @@ struct Keyboard: View {
                             : want ? (c == .left ? Ink.blueTint : Ink.soft) : Color(hex: 0xEBEDF5)
                     let low: Color =
                         down
-                        ? tint
+                        ? accent
                         : black
                             ? (want ? accent : Color(hex: 0x30354C))
                             : want ? (c == .left ? Color(hex: 0xACE5FA) : Color(hex: 0xD3CCFF)) : .white
@@ -117,14 +121,15 @@ struct Keyboard: View {
 struct KeyPanel: View {
     @ObservedObject var m: Studio
     var body: some View {
+        let keys = m.visibleKeys
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 Image(systemName: "pianokeys").font(.system(size: 17, weight: .medium)).foregroundStyle(Ink.brand)
-                Text(
-                    m.held.isEmpty && m.lit.isEmpty
-                        ? "屏幕琴键" : m.held.union(m.lit).sorted().map { pitchName($0) }.joined(separator: "  ")
-                )
-                .font(.system(size: 14, weight: .semibold)).foregroundStyle(Ink.text).lineLimit(1)
+                if m.freePlay { Tag(text: "自由弹奏", color: Ink.green) }
+                if !keys.isEmpty || !m.freePlay {
+                    Text(keys.isEmpty ? "屏幕琴键" : keys.sorted().map { pitchName($0) }.joined(separator: "  "))
+                        .font(.system(size: 14, weight: .semibold)).foregroundStyle(Ink.text).lineLimit(1)
+                }
                 FineLine(vertical: true).frame(height: 14)
                 if m.mic.armed {
                     Label("麦克风单音 · 按空格结束", systemImage: "mic.fill").font(.system(size: 12, weight: .semibold))

@@ -73,9 +73,24 @@ struct HarmonyChord: Equatable {
 /// Keep its keyboard, symbol and sampler attached to the same chord.
 struct HarmonyFrame: Equatable {
     let index: Int
-    let chord: HarmonyChord
-    let rightOnly: Bool
-    var pitches: [Int] { chord.pitches(rightOnly: rightOnly) }
+    let chord: HarmonyChord?
+    let pitches: [Int]
+    let runOffset: Int?
+
+    init(index: Int, chord: HarmonyChord, rightOnly: Bool) {
+        self.index = index
+        self.chord = chord
+        runOffset = nil
+        pitches = chord.pitches(rightOnly: rightOnly)
+    }
+
+    // A course frame can be an interval, a single key or a more complex sonority.
+    init(index: Int, pitches: [Int], runOffset: Int? = nil) {
+        self.index = index
+        self.runOffset = runOffset
+        chord = nil
+        self.pitches = pitches
+    }
 }
 
 struct HarmonyExercise: Equatable {

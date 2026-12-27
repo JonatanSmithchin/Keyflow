@@ -1,22 +1,54 @@
 import SwiftUI
 
+struct RowDemoButton: View {
+    @ObservedObject var m: Studio
+    let index: Int
+    @State private var hover = false
+
+    var body: some View {
+        if m.canDemoRow, let bars = m.barsForRow(index) {
+            let active = m.rowDemo?.bars == bars
+            let title = active ? "停止本行示范" : "只听这一行"
+            Button {
+                m.toggleRowDemo(index)
+            } label: {
+                Image(systemName: active ? "stop.fill" : "play.fill")
+                    .font(.system(size: 11, weight: .bold))
+                    .offset(x: active ? 0 : 1)
+                    .foregroundStyle(active || hover ? .white : Ink.brand)
+                    .frame(width: 26, height: 26)
+                    .background(active || hover ? Ink.brand : Ink.soft, in: Circle())
+                    .frame(width: 32, height: 32).contentShape(Rectangle())
+            }
+            .buttonStyle(Pressed()).onHover { hover = $0 }
+            .help("\(title) · 第 \(bars.label) 小节")
+            .accessibilityLabel("\(title)，第 \(bars.label) 小节")
+        }
+    }
+}
+
 struct ScorePages: View {
     @ObservedObject var m: Studio
     var body: some View {
         GeometryReader { geo in
             let rows = max(1, Int(ceil(Double(m.lesson.bars) / Double(m.measuresPerRow))))
-            let visible = max(1, min(rows, Int(geo.size.height / (m.labels ? 116.0 : 106.0))))
-            let height = min(252.0, geo.size.height / Double(visible))
+            let visible = m.rowsOnScreen(total: rows, automatic: Int(geo.size.height / (m.labels ? 116.0 : 106.0)))
+            let height = min(252.0, Double(geo.size.height) / Double(visible))
             let line = (m.nowBar - 1) / m.measuresPerRow
-            let automatic = cap(max(0, line - (visible >= 3 ? 1 : 0)), 0, rows - visible)
-            let top = cap(m.manualTop ?? automatic, 0, rows - visible)
+            let top = m.viewportTop(line: line, rows: rows, visible: visible)
+            let base = Array(repeating: height, count: visible)
+            let heights =
+                m.readingScore && m.enlargeCurrentRow
+                ? ReadingLayout.enlarging(base, at: line - top, limit: 252, minimum: m.labels ? 102 : 96)
+                : base
             VStack(spacing: 0) {
                 ForEach(top..<(top + visible), id: \.self) { i in
                     let first = i * m.measuresPerRow
                     let count = min(m.measuresPerRow, m.lesson.bars - first)
-                    GrandStaff(m: m, beginBar: first, count: count).padding(.leading, 12)
+                    GrandStaff(m: m, beginBar: first, count: count).padding(.leading, 42)
                         .padding(.trailing, rows > visible ? 31 : 12)
-                        .frame(height: height)
+                        .frame(height: heights[i - top])
+                        .overlay(alignment: .leading) { RowDemoButton(m: m, index: i).padding(.leading, 6) }
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -48,7 +80,7 @@ struct ScorePages: View {
             }
             .onAppear { m.setViewport(visible) }
             .onChange(of: visible) { _, size in m.setViewport(size) }
-            .onChange(of: line) { _, _ in m.manualTop = nil }
+            .onChange(of: line) { _, _ in if m.playing || m.live { m.manualTop = nil } }
             .onChange(of: m.scrollRequest) { _, _ in m.manualTop = nil }
             .onChange(of: m.measuresPerRow) { _, _ in m.manualTop = nil }
         }

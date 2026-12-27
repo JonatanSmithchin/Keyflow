@@ -13,7 +13,7 @@ enum HarmonyInput { case midi, keyboard, pointer }
     // A late release can belong to a different device or an earlier example.
     // Only the last owner of a pitch releases its sound.
     func playHarmonyKey(_ pitch: Int, from source: HarmonyInput, velocity: Int = 85) {
-        guard harmonyActive, canStudyHarmony, (0...127).contains(pitch) else { return }
+        guard harmonyActive, !harmonyReading, canStudyHarmony, (0...127).contains(pitch) else { return }
         let sounding = locallyHeld(pitch)
         guard harmonyTouches[source, default: []].insert(pitch).inserted else { return }
         if harmonyPlayer.index != nil || harmonyPlayer.error != nil { harmonyPlayer.stop() }
@@ -70,7 +70,7 @@ enum HarmonyInput { case midi, keyboard, pointer }
         studio = m
         self.frames = frames
         position = 0
-        sound(for: .seconds(1))
+        sound(for: frameDuration)
     }
 
     func togglePause() {
@@ -102,6 +102,10 @@ enum HarmonyInput { case midi, keyboard, pointer }
         sounding.removeAll()
     }
 
+    private var frameDuration: Duration {
+        frames.indices.contains(position) && frames[position].runOffset != nil ? .milliseconds(560) : .seconds(1)
+    }
+
     private func sound(for duration: Duration) {
         guard frames.indices.contains(position), let m = studio, m.harmonyActive, !m.closing,
             !m.live, !m.playing
@@ -117,7 +121,7 @@ enum HarmonyInput { case midi, keyboard, pointer }
         if !m.audio.disabled {
             // Hold shared keys only for a pair. In a complete comparison all
             // unchanged chords must have identical attacks in both versions.
-            let held = frames.count == 2 ? sounding.intersection(next) : []
+            let held = frames.count == 2 && sounding != next ? sounding.intersection(next) : []
             // PianoSound adds its own transpose to both note-on and note-off.
             if sounding.isEmpty { m.audio.pedal(false) }
             for p in sounding.subtracting(held) { m.audio.release(p - m.audio.shift) }
@@ -140,7 +144,7 @@ enum HarmonyInput { case midi, keyboard, pointer }
             // but before it gets the main actor back.
             guard !Task.isCancelled, let self else { return }
             self.position += 1
-            self.sound(for: .seconds(1))
+            self.sound(for: self.frameDuration)
         }
     }
 }

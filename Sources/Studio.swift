@@ -167,11 +167,91 @@ enum ScoreStyle: String, CaseIterable, Codable {
     lazy var micSource: any MicSource = Microphone()
     @Published var page = Page.pulse
     @Published var mode = SessionMode.example
+    @Published private(set) var practiceArmed = false
+    @Published private(set) var freeLocalKeys = Set<Int>()
+    @Published private(set) var freeMIDIKeys = Set<Int>()
+    var freeKeys: Set<Int> { freeLocalKeys.union(freeMIDIKeys) }
+    var freePlay: Bool {
+        page != .history && panel == nil && !studyingHarmony && !live && !playing && !practiceArmed && !mic.armed
+    }
+    @Published var freeFollowEnabled = true {
+        didSet { if !freeFollowEnabled { resetFreePosition() } }
+    }
+    @Published private(set) var freeStepIndex: Int?
+    private var freeFollower: FreeScoreFollower?
+    private var followedTop: Int?
+    private func resetFreePosition() {
+        freeFollower = nil
+        followedTop = nil
+        if freeStepIndex != nil { freeStepIndex = nil }
+    }
+    func relocateFreeScore() {
+        guard freePlay, page == .score, freeFollowEnabled, isScoreAvailable else { return }
+        manualTop = nil
+        resetFreePosition()
+        freeFollower = FreeScoreFollower(
+            steps: steps[targetStart..<targetEnd], meter: lesson.meter, startAtOpening: false)
+        banner = nil
+    }
+
+    private func followFreeKey(_ pitch: Int, at time: Double) {
+        guard page == .score, freeFollowEnabled else { return }
+        let start = targetStart
+        let end = targetEnd
+        guard start < end else { return }
+        if freeFollower == nil { freeFollower = FreeScoreFollower(steps: steps[start..<end], meter: lesson.meter) }
+        let window = visibleSearchWindow(start..<end)
+        guard let match = freeFollower?.locate(pitch, at: time, current: freeStepIndex, window: window),
+            match != freeStepIndex || window != nil
+        else { return }
+        if style.usesScoreRows {
+            let bar = Int(steps[match].beat) / lesson.meter + 1
+            let line = scoreRow(bar: bar)
+            let previous = scoreRow(bar: nowBar)
+            let top = viewportTop(line: previous, rows: scoreRowCount, visible: visibleRows)
+            // Normally turn one line at a time. A local correction within the
+            // visible page should not send the whole page backwards.
+            let nextTop = automaticTop(line: line, visible: visibleRows)
+            if manualTop != nil && (top..<(top + visibleRows)).contains(line) {
+                followedTop = top
+            } else if freeStepIndex != nil && (top..<(top + visibleRows)).contains(previous)
+                && abs(line - previous) <= 1
+            {
+                followedTop = line > previous ? min(top + 1, max(top, nextTop)) : min(top, line)
+            } else if (top..<(top + visibleRows)).contains(line) && line <= previous {
+                followedTop = top
+            } else {
+                followedTop = nextTop
+            }
+        }
+        freeStepIndex = match
+        if manualTop != nil { manualTop = nil }
+    }
+    private func visibleSearchWindow(_ range: Range<Int>) -> Range<Int>? {
+        guard manualTop != nil, style.usesScoreRows else { return nil }
+        let top = viewportTop(line: 0, rows: scoreRowCount, visible: visibleRows)
+        let first: Int
+        let last: Int
+        if style == .original, let lines = lesson.systems, lines.indices.contains(top) {
+            first = lines[top].measures.first?.bar ?? startBar
+            last = lines[min(lines.count - 1, top + visibleRows - 1)].measures.last?.bar ?? endBar
+        } else {
+            first = top * measuresPerRow + 1
+            last = (top + visibleRows) * measuresPerRow
+        }
+        let a = stepIndex(at: Double((first - 1) * lesson.meter))
+        let b = stepIndex(at: Double(last * lesson.meter))
+        return (a..<max(a, b)).clamped(to: range)
+    }
     private(set) var tonalitySession = UUID()
     let harmonyPlayer = HarmonyPlayer()
     private(set) var harmonyContext: HarmonyContext?
     // Keep the underlying practice page, cursor, take and saved preferences intact.
     @Published private(set) var studyingHarmony = false
+    @Published var harmonyReading = false
+    @Published var harmonyUnit = HarmonyUnit.first
+    @Published var harmonyHardFirst = false
+    @Published var harmonyReview = false
     private var returnToReport = false
     var harmonyActive: Bool { panel == .harmony || (studyingHarmony && panel == nil) }
     var canStudyHarmony: Bool { !live && !mic.enabled && !mic.armed && !closing }
@@ -182,14 +262,30 @@ enum ScoreStyle: String, CaseIterable, Codable {
         returnToReport = panel == .report
         if returnToReport { panel = nil }
         guard panel == nil else { return }
+        cancelPractice()
+        clearFreeKeys()
         audio.silence()
         pedalDown = false
         studyingHarmony = true
     }
 
+    func selectHarmonyLesson(_ unit: HarmonyUnit, read: Bool = false) {
+        if unit != harmonyUnit { harmonyReview = false }
+        if unit != harmonyUnit || read || harmonyReading {
+            clearHarmonyInput()
+        } else {
+            // Adjacent steps can ask the player to hold one note while adding another.
+            harmonyPlayer.stop()
+        }
+        harmonyUnit = unit
+        harmonyReading = read
+    }
+
     func leaveHarmony() {
         guard studyingHarmony else { return }
         clearHarmonyInput()
+        harmonyReading = false
+        harmonyReview = false
         studyingHarmony = false
         if returnToReport && mode == .review { panel = .report }
         returnToReport = false
@@ -204,6 +300,10 @@ enum ScoreStyle: String, CaseIterable, Codable {
     }
     @Published var panel: Panel? {
         didSet {
+            if panel != nil && oldValue == nil {
+                cancelPractice()
+                clearFreeKeys()
+            }
             // A close and reopen can be coalesced into one SwiftUI update.
             if panel == .takeTonality { tonalitySession = UUID() }
             if oldValue == .harmony || (studyingHarmony && oldValue == nil && panel != nil) { clearHarmonyInput() }
@@ -325,11 +425,28 @@ enum ScoreStyle: String, CaseIterable, Codable {
     @Published var lit = Set<Int>()
     @Published var selectedID: UUID?
     @Published var focus = false
+    var readingScore: Bool { page == .score && focus && style.usesScoreRows }
+    static let readingChoices = 3...5
+    @Published private(set) var readingRows = 4
+    @Published var enlargeCurrentRow = false
+    func selectReadingRows(_ count: Int) {
+        readingRows = cap(count, Self.readingChoices.lowerBound, Self.readingChoices.upperBound)
+    }
+
+    func rowsOnScreen(total: Int, automatic: Int) -> Int {
+        let desired = readingScore ? readingRows : (style == .original ? originalRows ?? automatic : automatic)
+        return max(0, min(total, max(1, desired)))
+    }
     @Published var fullKeys = false
     @Published var volume: Double = 0.48 { didSet { audio.volume = volume } }
     @Published var patch = 0 { didSet { audio.instrument(patch) } }
     @Published var style: ScoreStyle = .staff {
-        didSet { if style != oldValue { manualTop = nil } }
+        didSet {
+            if style != oldValue {
+                manualTop = nil
+                followedTop = nil
+            }
+        }
     }
     var originalURL: URL? {
         guard let rows = lesson.systems, !rows.isEmpty, let url = sourceURL(lesson),
@@ -360,25 +477,66 @@ enum ScoreStyle: String, CaseIterable, Codable {
     @Published var loopBar: Int? = nil
     @Published var throughBar: Int?
     @Published var largeScore = false
-    @Published var measuresPerRow = 4
+    @Published var measuresPerRow = 4 { didSet { if measuresPerRow != oldValue { followedTop = nil } } }
     @Published var originalRows: Int? = nil
     @Published var labels = true
     @Published var scrollRequest = 0
     @Published var manualTop: Int?
-    var visibleRows = 2
-    func setViewport(_ size: Int) { visibleRows = size }
+    private(set) var visibleRows = 2
+    private var scoreRowCount: Int {
+        if style == .original, let lines = lesson.systems { return lines.count }
+        return (lesson.bars + measuresPerRow - 1) / measuresPerRow
+    }
+    func setViewport(_ size: Int) {
+        let count = max(1, size)
+        guard count != visibleRows else { return }
+        visibleRows = count
+        followedTop = nil
+        if let top = manualTop {
+            let adjusted = cap(top, 0, max(0, scoreRowCount - count))
+            if adjusted != top { manualTop = adjusted }
+        }
+    }
+    private func scoreRow(bar: Int) -> Int {
+        if style == .original, let lines = lesson.systems {
+            return lines.firstIndex { $0.contains(bar) } ?? 0
+        }
+        return (bar - 1) / measuresPerRow
+    }
+    /// Use the displayed system, including variable lengths on the original page.
+    func barsForRow(_ index: Int) -> BarRun? {
+        guard style.usesScoreRows, (0..<scoreRowCount).contains(index) else { return nil }
+        if style == .original, let rows = lesson.systems {
+            let measures = rows[index].measures
+            guard let first = measures.first?.bar, let last = measures.last?.bar,
+                first >= 1, first <= last, last <= lesson.bars
+            else { return nil }
+            return BarRun(first, last)
+        }
+        let start = index * measuresPerRow
+        return BarRun(start + 1, min(start + measuresPerRow, lesson.bars))
+    }
+    private func automaticTop(line: Int, visible: Int) -> Int {
+        max(0, line - (max(1, visible) - 1) / 2)
+    }
+    func viewportTop(line: Int, rows: Int, visible: Int) -> Int {
+        var automatic = automaticTop(line: line, visible: visible)
+        if let demo = rowDemo {
+            // Keep the clicked row under the pointer. Only shift if resizing
+            // or changing the notation would put the playhead off screen.
+            automatic = cap(demo.top, max(0, line - visible + 1), line)
+        }
+        if visible == visibleRows, freeStep != nil, let top = followedTop, line >= top, line < top + visible {
+            automatic = top
+        }
+        return cap(manualTop ?? automatic, 0, max(0, rows - visible))
+    }
     func turnRows(_ delta: Int) {
         guard page == .score, style.usesScoreRows, panel == nil, !studyingHarmony else { return }
-        if style == .original, let rows = lesson.systems, !rows.isEmpty {
-            let line = rows.firstIndex(where: { $0.contains(nowBar) }) ?? 0
-            let top = max(0, line - (visibleRows >= 3 ? 1 : 0))
-            manualTop = cap((manualTop ?? top) + delta, 0, max(0, rows.count - visibleRows))
-            return
-        }
-        let rows = max(1, Int(ceil(Double(lesson.bars) / Double(measuresPerRow))))
-        let limit = max(0, rows - visibleRows)
-        let automatic = cap((nowBar - 1) / measuresPerRow - (visibleRows >= 3 ? 1 : 0), 0, limit)
-        manualTop = cap((manualTop ?? automatic) + delta, 0, limit)
+        let rows = scoreRowCount
+        let top = viewportTop(line: scoreRow(bar: nowBar), rows: rows, visible: visibleRows)
+        let desired = cap(top + delta, 0, max(0, rows - visibleRows))
+        if desired != top { manualTop = desired }
     }
     private var stepMemo: [Step] = []
     private var handNotes = [StaffNote]()
@@ -426,6 +584,12 @@ enum ScoreStyle: String, CaseIterable, Codable {
         throughBar = last
     }
     @Published var repeatDemo = false
+    private(set) var rowDemo: (bars: BarRun, top: Int)?
+    var highlightedBars: BarRun? { rowDemo?.bars ?? loopBar.map { BarRun($0, endBar) } }
+    var canDemoRow: Bool {
+        page == .score && style.usesScoreRows && !studyingHarmony && !live && !practiceArmed
+            && !mic.armed && (!playing || rowDemo != nil)
+    }
     @Published var saved = [Attempt]()
     @Published var progress = 0.0
     @Published var motion = PlaybackMotion.running
@@ -442,6 +606,7 @@ enum ScoreStyle: String, CaseIterable, Codable {
     @Published var pageOffset: Double? = nil
     @Published var details = false
     var follower = Follower()
+    var checkpoints = [ScoreCheckpoint]()
     let audio = PianoSound()
     var liveStart = 0.0
     static let finalGraceWindow = 0.16
@@ -517,6 +682,7 @@ enum ScoreStyle: String, CaseIterable, Codable {
     }
     private(set) var scoreRevision = UUID()
     func invalidateScore() {
+        resetFreePosition()
         scoreRevision = UUID()
         stepKey = ""
         partKey = ""
@@ -535,8 +701,18 @@ enum ScoreStyle: String, CaseIterable, Codable {
     var targetStart: Int { loopBar == nil ? 0 : stepIndex(at: practiceStart) }
     var stepNow: Step? {
         let list = steps
-        return cursor < targetEnd && cursor < list.count ? list[cursor] : nil
+        guard list.indices.contains(cursor) else { return nil }
+        if let rowDemo {
+            let bar = Int(list[cursor].beat) / lesson.meter + 1
+            return (rowDemo.bars.first...rowDemo.bars.last).contains(bar) ? list[cursor] : nil
+        }
+        return cursor < targetEnd ? list[cursor] : nil
     }
+    var freeStep: Step? {
+        guard let i = freeStepIndex, !playing, panel != .report, steps.indices.contains(i) else { return nil }
+        return steps[i]
+    }
+    var displayedStep: Step? { freeStep ?? stepNow }
     var needed: [StaffNote] { (stepNow?.keys ?? []).filter { pending[$0.pitch] == nil } }
     var target: Target? { needed.first?.key }
     var matchedPairs: [HandPair] {
@@ -561,12 +737,12 @@ enum ScoreStyle: String, CaseIterable, Codable {
     }
     var progressBeat: Double {
         if playing { return playBeat }
-        return stepNow?.beat ?? practiceEnd
+        return displayedStep?.beat ?? (freePlay && style == .roll ? practiceStart : practiceEnd)
     }
     func handFor(_ pitch: Int) -> Hand {
         if page == .score {
-            if let n = stepNow?.keys.first(where: { $0.pitch == pitch }) { return n.hand }
-            if let h = hits.last(where: { $0.pitch == pitch })?.hand { return h }
+            if let n = displayedStep?.keys.first(where: { $0.pitch == pitch }) { return n.hand }
+            if !freePlay, let h = hits.last(where: { $0.pitch == pitch })?.hand { return h }
             _ = parts
             if let h = handMemo[pitch] { return h }
         }
@@ -607,9 +783,21 @@ enum ScoreStyle: String, CaseIterable, Codable {
         if playing && paused { return progress >= until ? "已到结尾。按空格从头播放。" : "已暂停。拖动进度条定位，按空格继续播放。" }
         if let message = banner { return message }
         if mic.armed && !live && page == .pulse { return "麦克风正在听。一次弹一个音，第一个音就是起拍。按空格结束。" }
+        if freePlay {
+            if !monitoring && connected != nil { return "Mac 发声已关闭，可在右上角的连接面板开启。" }
+            if volume == 0 { return "键间已静音，可在右上角调整音量。" }
+            if page == .score && freeFollowEnabled && isScoreAvailable {
+                if freeStep != nil { return "自由弹奏 · 第 \(nowBar) 小节　不评分，不保存" }
+                let range = loopBar == nil ? "任意小节" : "选段内"
+                return "从\(range)起弹，乐谱会跟着走。自由弹奏不评分、不保存。"
+            }
+            if mode == .review { return "已回到自由弹奏。点「复盘」可以回听刚才的练习。" }
+            return "自由弹奏不评分、不保存。点「开始练习」后，从第一个音开始计时。"
+        }
         if let n = selected { return hitDetails(n) }
         if page == .score {
             if mode == .demo {
+                if let rowDemo { return "正在示范第 \(rowDemo.bars.label) 小节，播完这一行就停。" }
                 return "示范中　"
                     + (stepNow?.keys.map { $0.hand.rawValue + " " + solfege[$0.pitch % 12] }.joined(separator: "　·　")
                         ?? "")
@@ -635,14 +823,12 @@ enum ScoreStyle: String, CaseIterable, Codable {
                     return pitches.isEmpty ? nil : hand.rawValue + " " + pitches.joined(separator: "  ")
                 }
                 .joined(separator: "　+　")
-            if continuous && live, let h = hits.last, h.pitchMiss { return "已记下错音，继续弹　" + goal }
-            if !continuous, let h = hits.last, h.pitchMiss { return "刚才弹了 \(pitchName(h.pitch))，请找 " + goal }
+            if practiceArmed { return "弹下第一个音开始　" + goal }
             if !pending.isEmpty { return "再弹　" + goal }
             if !needed.isEmpty { return (needed.count > 1 ? "一起弹　" : "下一音　") + goal }
         }
         if mode == .playback { return example ? "正在播放示例。彩条的左端是按下琴键的时刻。" : "按原速度回放。留意同一拍上的落点。" }
-        if example { return connected == nil ? "这是示例。按 A S D F 或点击下方琴键，直接开始自己的节奏。" : "这是示例。弹奏 CT-S300，按下第一个键就开始。" }
-        if mode == .ready { return "不用等倒数。按下第一个键，跟拍器会跟着你走。" }
+        if practiceArmed { return "按下第一个键起拍，按 Esc 取消。" }
         if mode == .review { return advice }
         if bpm == nil { return "正在跟随你的速度。按选好的节奏型继续弹，前几个音不评分。" }
         if let h = hits.last, h.error == nil { return "速度已估出。继续弹，下一拍开始显示偏差。" }
@@ -711,6 +897,9 @@ enum ScoreStyle: String, CaseIterable, Codable {
         )
     }
     func halt() {
+        cancelPractice()
+        clearFreeKeys()
+        checkpoints.removeAll()
         clock?.invalidate()
         clock = nil
         replayAudio.silence()
@@ -721,6 +910,7 @@ enum ScoreStyle: String, CaseIterable, Codable {
         timeline = PlaybackIndex()
         barTimes.removeAll()
         demoRoute = nil
+        rowDemo = nil
         currentPlaybackIndex = 0
         held.removeAll()
         heldIndex.removeAll()
@@ -734,6 +924,7 @@ enum ScoreStyle: String, CaseIterable, Codable {
     func reset(_ showExample: Bool = false) {
         leaveHarmony()
         halt()
+        resetFreePosition()
         selectedID = nil
         pageOffset = nil
         manualTop = nil
@@ -760,12 +951,12 @@ enum ScoreStyle: String, CaseIterable, Codable {
         if live { finish(report: false) }
         page = newPage
         focus = false
-        reset(newPage == .pulse)
+        reset()
     }
     func configure(_ g: Grid) {
         if live { finish(report: false) }
         grid = g
-        reset(true)
+        reset()
     }
     func choose(_ index: Int) {
         if live { finish(report: false) }
@@ -799,20 +990,66 @@ enum ScoreStyle: String, CaseIterable, Codable {
         RunLoop.main.add(t, forMode: .common)
         clock = t
     }
+    func armPractice() {
+        guard !closing, !live, !practiceArmed, !mic.enabled, !studyingHarmony, page != .history,
+            panel == nil || panel == .report, page != .score || isScoreAvailable
+        else { return }
+        if playing { stopReplay() }
+        reset()
+        banner = nil
+        practiceArmed = true
+    }
+    func cancelPractice() {
+        if practiceArmed { practiceArmed = false }
+    }
+    func clearFreeKeys() {
+        guard !freeLocalKeys.isEmpty || !freeMIDIKeys.isEmpty || (!live && !playing && pedalDown) else { return }
+        freeLocalKeys.removeAll()
+        freeMIDIKeys.removeAll()
+        audio.silence()
+        pedalDown = false
+    }
+    private func monitorKey(_ pitch: Int, velocity: Int?) {
+        if let velocity { lastVelocity = velocity }
+        guard !routePaused, velocity == nil || monitoring else { return }
+        audio.note(pitch, velocity: UInt8(cap(velocity ?? 85, 1, 127)))
+        audioProblem = audio.lastError
+    }
     func keyDown(
         _ p: Int, at hostTime: Double? = nil, velocity: Int? = nil, channel: Int? = nil, acoustic: Bool = false
     ) {
         guard acoustic == mic.armed, !studyingHarmony else { return }
-        guard panel == nil, page != .history, !held.contains(p) else { return }
+        guard !closing, panel == nil, page != .history, !held.contains(p) else { return }
+        if playing {
+            reportAfterReplay = false
+            stopReplay()
+        }
+        // Auditioning never touches the current take, cursor or practice clock.
+        if freePlay {
+            let heldOnMIDI = freeMIDIKeys.contains(p)
+            let sounding = freeLocalKeys.contains(p) || (monitoring && heldOnMIDI)
+            if velocity != nil {
+                freeMIDIKeys.insert(p)
+            } else if !freeLocalKeys.insert(p).inserted {
+                return
+            }
+            if !sounding { monitorKey(p, velocity: velocity) }
+            if velocity == nil || !heldOnMIDI { followFreeKey(p, at: hostTime ?? now) }
+            return
+        }
+        guard live || practiceArmed || acoustic else { return }
         if page == .score && targetStart >= targetEnd { return }
         let time = hostTime ?? now
-        if page == .score && live && cursor >= targetEnd && optionalGrace(p, max(0, time - liveStart)) == nil {
+        let elapsed = max(0, time - liveStart)
+        let grace = page == .score && live ? optionalGrace(p, elapsed) : nil
+        let oldCursor = cursor
+        let recovered = page == .score && live && grace == nil && realignScore(p, at: elapsed)
+        if page == .score && live && cursor >= targetEnd && grace == nil {
             // A new attack can arrive in the same MIDI batch as the final release.
             // Save the completed pass, then process this attack at its original time.
             guard repeatsSelection, held.isEmpty, !pedalDown else { return }
             finish(report: false)
         }
-        if playing { stopReplay() }
         if !live {
             banner = nil
             reset()
@@ -824,20 +1061,14 @@ enum ScoreStyle: String, CaseIterable, Codable {
         selectedID = nil
         pageOffset = nil
         held.insert(p)
-        if velocity != nil {
-            playedOnMIDI.insert(p)
-            lastVelocity = velocity
-        }
-        if !acoustic && (velocity == nil || monitoring) && !routePaused {
-            audio.note(p, velocity: UInt8(cap(velocity ?? 85, 1, 127)))
-            audioProblem = audio.lastError
-        }
+        if velocity != nil { playedOnMIDI.insert(p) }
+        if !acoustic { monitorKey(p, velocity: velocity) }
         let t = max(0, time - liveStart)
         var h: Hit
-        if page == .score, let cue = optionalGrace(p, t) {
+        if page == .score, let cue = grace ?? (t == 0 ? optionalGrace(p, t) : nil) {
             h = cue
         } else if page == .score, stepNow != nil {
-            h = acceptScoreKey(p, t)
+            h = acceptScoreKey(p, t, recoveredFrom: recovered ? oldCursor : nil)
         } else {
             h = follower.add(p, t)
             bpm = follower.bpm
@@ -865,7 +1096,8 @@ enum ScoreStyle: String, CaseIterable, Codable {
             let span = lesson.span(from: n.beat, to: min(practiceEnd, n.beat + n.length))
             DispatchQueue.main.asyncAfter(deadline: .now() + lesson.span(from: beat, to: n.beat) * rate) {
                 [weak self] in
-                guard let self, self.live, self.liveStart == token, self.playOther, self.cursor <= self.targetEnd,
+                guard let self, self.live, !self.routePaused, self.liveStart == token, self.playOther,
+                    self.cursor <= self.targetEnd,
                     self.cursor == self.targetEnd || self.steps[self.cursor].beat <= end
                 else { return }
                 self.audio.note(n.pitch, velocity: 55)
@@ -882,7 +1114,11 @@ enum ScoreStyle: String, CaseIterable, Codable {
             }
         }
     }
-    func keyUp(_ p: Int, at hostTime: Double? = nil) {
+    func keyUp(_ p: Int, at hostTime: Double? = nil, fromMIDI: Bool = false) {
+        if fromMIDI ? freeMIDIKeys.remove(p) != nil : freeLocalKeys.remove(p) != nil {
+            if !freeLocalKeys.contains(p) && !(monitoring && freeMIDIKeys.contains(p)) { audio.release(p) }
+            return
+        }
         guard held.remove(p) != nil else { return }
         playedOnMIDI.remove(p)
         audio.release(p)
@@ -900,7 +1136,8 @@ enum ScoreStyle: String, CaseIterable, Codable {
         guard !repeating || !pedalDown else { return }
         let partial = continuous && cursor == targetEnd - 1 && !pending.isEmpty
         guard cursor >= targetEnd || (partial && repeating) else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + (partial ? 1.45 : Self.finalGraceWindow)) { [weak self] in
+        let delay = partial ? 1.45 : checkpoints.isEmpty ? Self.finalGraceWindow : 0.85
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self, self.live, self.held.isEmpty, self.hits.last?.id == last else { return }
             guard repeating else { return self.finish() }
             guard !self.pedalDown else { return }
@@ -908,11 +1145,12 @@ enum ScoreStyle: String, CaseIterable, Codable {
             let pass = self.activeTake
             self.reset()
             self.activeTake = pass
+            self.practiceArmed = true
             self.scrollRequest += 1
         }
     }
     func releaseKeys() { for p in Array(held) { keyUp(p) } }
-    func finish(report: Bool = true) {
+    func finish(report: Bool = false) {
         guard live else { return }
         closeMicrophone()
         if page == .score && continuous && !pending.isEmpty {
@@ -981,6 +1219,27 @@ enum ScoreStyle: String, CaseIterable, Codable {
         if live { finish(report: false) }
         if !demo && hits.isEmpty { return }
         if demo && targetStart >= targetEnd && output == nil { return }
+        let route = demo ? PlaybackRoute(lesson, range: loopBar.map { BarRun($0, endBar) }) : nil
+        beginReplay(route: route, back: back, output: output, onEnd: onEnd)
+    }
+    func toggleRowDemo(_ index: Int) {
+        guard canDemoRow, panel == nil, !closing, let bars = barsForRow(index) else { return }
+        let top = viewportTop(line: scoreRow(bar: nowBar), rows: scoreRowCount, visible: visibleRows)
+        if let current = rowDemo {
+            stopReplay()
+            if current.bars == bars { return }
+        }
+        beginReplay(route: PlaybackRoute(lesson, range: bars), row: (bars, top))
+    }
+    private func beginReplay(
+        route: PlaybackRoute?, row: (bars: BarRun, top: Int)? = nil, back: Bool = false,
+        output: PianoSound? = nil, onEnd: (() -> Void)? = nil
+    ) {
+        let attacks = route?.attacks(lesson, hand: playOther ? .both : hands) ?? []
+        if row != nil && attacks.isEmpty {
+            show("当前手别在这一行休止。")
+            return
+        }
         let origin = PlaybackOrigin(cursor: cursor, top: manualTop, offset: pageOffset, selection: selectedID)
         selectedID = nil
         pageOffset = nil
@@ -992,21 +1251,21 @@ enum ScoreStyle: String, CaseIterable, Codable {
         borrowedOutput = output
         onReplayEnd = onEnd
         replayOrigin = origin
-        if demo {
+        if let route {
             events = []
-            let route = PlaybackRoute(lesson, range: loopBar.map { BarRun($0, endBar) })
             demoRoute = route
+            rowDemo = row
             let beat = 60.0 / Double(tempo)
             barTimes = route.visits.map { $0.at * beat }
             let list = steps
-            let limit = targetEnd
-            var group = targetStart
+            let start = row.map { stepIndex(at: Double(($0.bars.first - 1) * lesson.meter)) } ?? targetStart
+            let limit = row.map { stepIndex(at: Double($0.bars.last * lesson.meter)) } ?? targetEnd
+            var group = start
             // A unison is a single target for both hands, but each
             // individual staff still owns its part when heard alone.
-            let performed: Hand = playOther ? .both : hands
-            for event in route.attacks(lesson, hand: performed) {
+            for event in attacks {
                 let key = event.note
-                if group < limit && list[group].beat > key.beat { group = targetStart }
+                if group < limit && list[group].beat > key.beat { group = start }
                 while group + 1 < limit && list[group + 1].beat <= key.beat { group += 1 }
                 events.append(
                     Hit(
@@ -1020,7 +1279,7 @@ enum ScoreStyle: String, CaseIterable, Codable {
             let melodyHand: Hand = hands == .left ? .left : .right
             let groups = Dictionary(grouping: events.filter { $0.hand == melodyHand && $0.grace != true }, by: \.time)
             guideIDs = Set(groups.values.compactMap { $0.max(by: { $0.pitch < $1.pitch })?.id })
-            cursor = targetStart
+            cursor = events.first?.group ?? start
             mode = .demo
             scrollRequest += 1
             until = route.duration * beat
@@ -1063,7 +1322,7 @@ enum ScoreStyle: String, CaseIterable, Codable {
     func advancePlayback(to time: Double) {
         guard playing, motion == .running, time.isFinite, time >= progress else { return }
         if time >= until {
-            if mode == .demo && repeatDemo {
+            if mode == .demo && rowDemo == nil && repeatDemo {
                 replayAudio.silence()
                 runPlayback(from: 0)
             } else {
@@ -1108,10 +1367,10 @@ enum ScoreStyle: String, CaseIterable, Codable {
             finish()
         } else if mic.armed {
             endListening()
-        } else if mode == .ready {
-            reset(page == .pulse)
-        } else {
-            reset()
+        } else if practiceArmed {
+            cancelPractice()
+        } else if page == .pulse && !hits.isEmpty {
+            replay()
         }
     }
     func open(_ p: Panel) {

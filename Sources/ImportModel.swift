@@ -17,10 +17,10 @@ import UniformTypeIdentifiers
     @Published var existing = false
     @Published var draft = Lesson.library[0]
     @Published var bar = 1
-    @Published var pick: Int?
+    @Published var pick: Int? { didSet { pitchGroup = nil } }
     @Published var restSelection: RestMark?
     @Published var phraseAnchor: StaffNote?
-    @Published var recordingPitch = false
+    @Published var recordingPitch = false { didSet { pitchGroup = nil } }
     @Published var listening = false
     @Published var showIssues = false
     @Published var replacement: EditTarget?
@@ -54,6 +54,17 @@ import UniformTypeIdentifiers
     private var initialOrder: PlayOrder?
     private var token = UUID()
     private var playToken = UUID()
+    private struct PitchGroup {
+        struct Key: Hashable {
+            let channel: Int
+            let pitch: Int
+        }
+        let start: Double
+        var pitches = Set<Int>()
+        var held = Set<Key>()
+        var edited = false
+    }
+    private var pitchGroup: PitchGroup?
     private var task: Task<Void, Never>?
     let catalogue: MutopiaBrowser
     var onlineSource: MutopiaCredit? { downloaded?.credit }
@@ -315,7 +326,16 @@ import UniformTypeIdentifiers
         }
         guard let b = target.bar, !resuming || b != bar else { return }
         if b != bar { jump(b) }
-        guard target.anchor == nil, m.page == .score, m.lesson.id == draft.id, m.hands != .both else { return }
+        guard target.anchor == nil, m.page == .score, m.lesson.id == draft.id else { return }
+        if let step = m.freeStep, step.beat >= start, step.beat < end,
+            let current = draft.parts.first(where: { n in
+                n.beat == step.beat && step.keys.contains { $0.pitch == n.pitch && $0.hand == n.hand }
+            })
+        {
+            select(current)
+            return
+        }
+        guard m.hands != .both else { return }
         // Ties may give the sounding target a longer duration than the printed note.
         let notes = draft.parts.filter { $0.hand == m.hands && $0.beat >= start && $0.beat < end }
         if let goal = m.needed.first,
@@ -434,6 +454,7 @@ import UniformTypeIdentifiers
         syncReview()
     }
     private func snapshot() {
+        pitchGroup = nil
         phraseAnchor = nil
         let item = Revision(
             notes: draft.parts, rests: draft.restMarks, pedals: draft.pedalSigns, order: draft.playOrder,
@@ -447,6 +468,14 @@ import UniformTypeIdentifiers
     }
     func undo() {
         guard !listening, let v = undoStack.popLast() else { return }
+        restoreNotation(v)
+        loadReview()
+        jump(v.bar)
+        pick = v.pick
+        restSelection = v.rest
+        syncReview()
+    }
+    private func restoreNotation(_ v: Revision) {
         draft.engraved = v.notes
         draft.restMarks = v.rests
         draft.pedalSigns = v.pedals
@@ -457,11 +486,6 @@ import UniformTypeIdentifiers
         draft.confirmedReviews = v.confirmed
         draft.verifiedBars = v.verified
         warning = ""
-        loadReview()
-        jump(v.bar)
-        pick = v.pick
-        restSelection = v.rest
-        syncReview()
     }
     func setOrder(_ order: PlayOrder?) throws {
         guard !listening else { throw ScoreFailure("请先停止试听。") }
@@ -475,9 +499,9 @@ import UniformTypeIdentifiers
         loadReview()
         syncReview()
     }
-    private func put(_ proposed: StaffNote?, replacing: Int?, recordUndo: Bool = true) {
+    private func put(_ proposed: StaffNote?, replacing: Int?, recordUndo: Bool = true, adding: [StaffNote] = []) {
         var note = proposed
-        let priorFindings = currentFindings
+        let priorFindings = recordUndo ? currentFindings : nil
         var list = draft.parts
         let old = replacing.flatMap { list.indices.contains($0) ? list.remove(at: $0) : nil }
         let links = draft.curves()
@@ -499,14 +523,17 @@ import UniformTypeIdentifiers
         }
         if let note {
             guard
-                !list.contains(where: {
-                    $0.beat == note.beat && $0.pitch == note.pitch && $0.hand == note.hand && $0.voice == note.voice
-                })
+                note == old
+                    || !list.contains(where: {
+                        $0.beat == note.beat && $0.pitch == note.pitch && $0.hand == note.hand
+                            && $0.voice == note.voice
+                    })
             else {
                 warning = "同一拍已经有这个音。"
                 return
             }
             list.append(note)
+            list.append(contentsOf: adding)
         }
         // A long tie into a chord can depend on the continuation
         // underneath it. Keep only previously valid dependent pairs.
@@ -585,18 +612,22 @@ import UniformTypeIdentifiers
             syncReview()
         }
     }
+    private func repitched(_ original: StaffNote, to pitch: Int) -> StaffNote {
+        guard pitch != original.pitch else { return original }
+        var n = original
+        n.accidental = nil
+        n.printedAccidental = nil
+        n.cancelBeforeAlteration = nil
+        n.spelling = nil
+        n.key = Target(cap(pitch, 0, 127), 0, n.length)
+        n.tieIn = false
+        n.tieOut = false
+        return n
+    }
     func modify(pitch: Int? = nil, beat: Double? = nil, length: Double? = nil, hand: Hand? = nil, tieOut: Bool? = nil)
     {
         guard var n = selected else { return }
-        if let pitch, pitch != n.pitch {
-            n.accidental = nil
-            n.printedAccidental = nil
-            n.cancelBeforeAlteration = nil
-            n.spelling = nil
-            n.key = Target(cap(pitch, 0, 127), 0, n.length)
-            n.tieIn = false
-            n.tieOut = false
-        }
+        if let pitch { n = repitched(n, to: pitch) }
         if let beat {
             guard notatedBounds.contains(beat.roundedToTick) else {
                 warning = "落点超出原谱实际写出的拍数。"
@@ -786,18 +817,32 @@ import UniformTypeIdentifiers
         }
         if n != selected { put(n, replacing: pick) }
     }
-    func insert() {
+    func insert() { insert(at: chosenBeat) }
+    func insertAfter() {
+        guard let note = selected else { return }
+        let next = (note.beat + note.length).roundedToTick
+        guard notatedBounds.contains(next) else {
+            warning = "这个音已到小节末尾，请到下一小节加音。"
+            return
+        }
+        insert(at: next)
+    }
+    private func insert(at t: Double) {
+        guard !listening, notatedBounds.contains(t) else { return }
         let last = selected
         let bounds = notatedBounds
-        let t =
-            restSelection?.beat ?? last.map {
-                $0.beat + $0.length < bounds.upperBound ? $0.beat + $0.length : $0.beat
-            } ?? bounds.lowerBound
         let hand = restSelection?.hand ?? last?.hand ?? .right
         var p = last?.pitch ?? (hand == .right ? 60 : 48)
         let taken = Set(draft.parts.filter { abs($0.beat - t) < 0.00001 && $0.hand == hand }.map(\.pitch))
         if taken.contains(p) {
-            let wanted = p + 3
+            // Prefer a third in the written key. The new tone stays selected
+            // so the player can immediately change it by hand or via MIDI.
+            let tonic = draft.fifths(at: bar, offset: t - start) * 7
+            let wanted =
+                [p + 3, p + 4]
+                .first {
+                    [0, 2, 4, 5, 7, 9, 11].contains(($0 - tonic + 60) % 12) && !taken.contains($0)
+                } ?? p + 3
             let choices: [Int] = (0...127).filter { !taken.contains($0) }
             if let best = choices.min(by: { a, b in abs(a - wanted) < abs(b - wanted) }) { p = best }
         }
@@ -811,7 +856,13 @@ import UniformTypeIdentifiers
             }
             )?
             .voice ?? 1
-        new.rhythm = restSelection?.rhythm
+        if let last, t == last.beat {
+            new.beat = last.beat
+            new.key = Target(p, 0, last.length)
+            new.rhythm = last.rhythm
+        } else {
+            new.rhythm = restSelection?.rhythm
+        }
         new.anchor = restSelection?.anchor
         if let up = restSelection?.fermata {
             new.changeSymbols { $0.signs.insert(up ? .fermata : .invertedFermata) }
@@ -822,22 +873,92 @@ import UniformTypeIdentifiers
         guard let pick else { return }
         put(nil, replacing: pick)
     }
+    func endPitchGroup() { pitchGroup = nil }
+    /// Apply the first attack immediately. Overlapping attacks within 120 ms
+    /// refine the same edit, using the device clock even if UI work was slow.
+    func editPitch(_ pitch: Int, event: KeyMessage, on m: Studio) {
+        guard phase == .edit, recordingPitch, !listening, replacement == nil, selected != nil else {
+            endPitchGroup()
+            return
+        }
+        let key = PitchGroup.Key(channel: event.channel, pitch: pitch)
+        if event.kind == .up {
+            pitchGroup?.held.remove(key)
+            if pitchGroup?.held.isEmpty == true { endPitchGroup() }
+            return
+        }
+        guard event.kind == .down else { return }
+        var group: PitchGroup
+        if let current = pitchGroup, (0...0.12).contains(event.time - current.start) {
+            group = current
+        } else {
+            stop(m)
+            group = PitchGroup(start: event.time)
+        }
+        group.held.insert(key)
+        if group.pitches.insert(pitch).inserted {
+            if m.monitoring && !m.routePaused { sound([pitch], m) }
+            applyPitches(&group)
+        }
+        pitchGroup = group
+    }
+    private func applyPitches(_ group: inout PitchGroup) {
+        // Always rebuild from the original note. A higher chord tone can
+        // arrive before the tied or annotated pitch that should be retained.
+        if group.edited, let original = undoStack.last {
+            restoreNotation(original)
+            pick = original.pick
+        }
+        guard let note = selected, let pick else { return }
+        let existing = Set(
+            draft.parts
+                .filter {
+                    $0.beat == note.beat && $0.hand == note.hand && $0.voice == note.voice && $0.pitch != note.pitch
+                }
+                .map(\.pitch))
+        let pitches = group.pitches.subtracting(existing).sorted()
+        guard let primary = pitches.min(by: { abs($0 - note.pitch) < abs($1 - note.pitch) }) else {
+            warning = "同一拍已经有这个音。"
+            return
+        }
+        warning = ""
+        guard primary != note.pitch || pitches.count > 1 else { return }
+        let added = pitches.filter { $0 != primary }
+            .map {
+                StaffNote(
+                    beat: note.beat, key: Target($0, 0, note.length), hand: note.hand,
+                    voice: note.voice, rhythm: note.rhythm)
+            }
+        let before = currentFindings
+        if !group.edited { snapshot() }
+        put(repitched(note, to: primary), replacing: pick, recordUndo: false, adding: added)
+        group.edited = true
+        auditCorrection(previous: before)
+        loadReview()
+        syncReview()
+    }
     func stop(_ m: Studio) {
+        endPitchGroup()
         playToken = UUID()
         if listening { review.stopReplay() }
         listening = false
         m.audio.silence()
     }
-    func audition(_ p: Int, _ m: Studio) {
+    func audition(_ p: Int, _ m: Studio) { audition([p], m) }
+    func audition(_ pitches: [Int], _ m: Studio) {
         stop(m)
         guard !m.routePaused else {
             warning = "Mac 输出已更改，先确认耳机输出再试听。"
             return
         }
+        sound(pitches, m)
+    }
+    private func sound(_ pitches: [Int], _ m: Studio) {
         let key = playToken
-        m.audio.note(p, velocity: 78)
+        for pitch in pitches { m.audio.note(pitch, velocity: 78) }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.48) { [weak self, weak m] in
-            if self?.playToken == key { m?.audio.release(p) }
+            guard self?.playToken == key else { return }
+            for pitch in pitches { m?.audio.release(pitch) }
         }
     }
     func listen(_ m: Studio) {
@@ -869,7 +990,7 @@ import UniformTypeIdentifiers
             }
             try m.storeScore(value, source: keepSource ? source : nil)
             if moved && draft.tempo != initialTempo && m.tempo != draft.tempo { m.setPracticeTempo(draft.tempo) }
-            m.show(moved ? "已保存校对结果。" : "已加入曲库，按下第一个音开始跟练。")
+            m.show(moved ? "已保存校对结果。" : "已加入曲库。可以自由弹奏，或点「开始练习」跟谱。")
             clear(m)
         } catch { warning = error.localizedDescription }
     }

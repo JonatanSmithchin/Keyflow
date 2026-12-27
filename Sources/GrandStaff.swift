@@ -20,18 +20,20 @@ struct GrandStaff: View {
             let map = LineMap(
                 lesson: m.lesson, notes: m.printNotes(beginBar, count), rests: m.printRests(beginBar, count),
                 first: beginBar, count: count,
-                width: geo.size.width, height: geo.size.height, staff: m.style == .staff, labels: m.labels,
+                width: geo.size.width, height: geo.size.height,
+                staff: m.style == .staff, labels: m.labels,
                 curves: m.printCurves(beginBar, count))
-            let current =
-                m.playing ? m.progressBeat : editorRest == nil ? (editor?.beat ?? m.stepNow?.beat ?? -1) : -1
-            let valid = m.mode != .demo && !m.hits.isEmpty
+            let step = onPick == nil ? m.displayedStep : m.stepNow
+            let current = m.playing ? m.progressBeat : editorRest == nil ? (editor?.beat ?? step?.beat ?? -1) : -1
+            let valid = (m.live || m.mode == .playback || m.panel == .report) && !m.hits.isEmpty
             let played = valid ? m.noteResults : [:]
             Canvas { ctx, size in
                 drawLine(&ctx, map, size.width, current, played)
             }
             .clipped().contentShape(Rectangle())
             .onTapGesture { pt in
-                guard pt.x > map.lead, pt.x < geo.size.width - 20, !m.live, !m.playing else { return }
+                guard pt.x > map.lead, pt.x < geo.size.width - 20, !m.live, !m.playing
+                else { return }
                 if let onPick {
                     if let onRest, let r = map.nearestRest(pt.x, pt.y) {
                         onRest(r)
@@ -59,9 +61,9 @@ struct GrandStaff: View {
         let meter = map.beats
         let x0 = lead - 76 - Double(abs(map.signature)) * map.size * 0.95
         let xEnd = width - 22
-        if m.loopBar != nil && onPick == nil {
-            let a = max(m.practiceStart, map.start)
-            let b = min(m.practiceEnd, map.end)
+        if let selection = m.highlightedBars, onPick == nil {
+            let a = max(Double((selection.first - 1) * meter), map.start)
+            let b = min(Double(selection.last * meter), map.end)
             if b > a {
                 ctx.box(
                     .init(x: lead + (a - map.start) * unit, y: 4, width: unit * (b - a), height: h - 8),
@@ -161,6 +163,7 @@ struct GrandStaff: View {
         let margin = cap(map.height * 0.051, 5.8, 11.5)
         let y = hand == .right ? margin : map.height - margin
         let edge = map.lead + (map.end - map.start) * map.unit
+        let selection = onPick == nil ? m.highlightedBars : nil
         var captions = [StaffCaption]()
         var text = [(GraphicsContext.ResolvedText, Double)]()
         var reserved = [ClosedRange<Double>]()
@@ -183,7 +186,7 @@ struct GrandStaff: View {
                 bar = now
             }
             var c = g
-            if onPick == nil && (group.beat < m.practiceStart || group.beat >= m.practiceEnd) { c.opacity *= 0.33 }
+            if let selection, now < selection.first - 1 || now >= selection.last { c.opacity *= 0.33 }
             let x = group.x
             let beam = beams[i]
             let up = beam?.up ?? group.stemUp ?? (map.level(group) < 0)

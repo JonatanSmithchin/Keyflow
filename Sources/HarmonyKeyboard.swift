@@ -26,10 +26,10 @@ private struct HarmonyLayout {
     let offset: CGFloat
     let top: CGFloat
 
-    init(_ size: CGSize, key: TonalKey, guide: Bool, expanded: Bool) {
+    init(_ size: CGSize, key: TonalKey, guide: Bool, expanded: Bool, include: [Int]) {
         let root = 60 + (key.tonic > 6 ? key.tonic - 12 : key.tonic)
-        let low = root - 19
-        let high = max(root + 12, expanded ? 76 : 0)
+        let low = min(root - 19, include.min() ?? root)
+        let high = max(root + 12, expanded ? 76 : 0, include.max() ?? root)
         let notes = (low - (isBlack(low) ? 1 : 0))...(high + (isBlack(high) ? 1 : 0))
         range = notes
         top = guide ? 39 : 0
@@ -59,21 +59,26 @@ struct HarmonyKeyboard: View {
     @ObservedObject var m: Studio
     let expanded: Bool
     let reserveGuide: Bool
+    var include: [Int] = []
+    var spellings: [Int: String] = [:]
+
+    private func name(_ pitch: Int) -> String { spellings[pitch] ?? key.harmonyName(pitch) }
 
     private var comparing: Bool { showMotion && from.count == to.count && from != to }
 
     private var spokenNotes: String {
-        guard comparing else { return to.map { key.harmonyName($0) }.joined(separator: "、") }
+        guard comparing else { return to.map(name).joined(separator: "、") }
         return zip(from, to)
             .map { a, b in
-                a == b ? "保留 " + key.harmonyName(b) : key.harmonyName(a) + " 移到 " + key.harmonyName(b)
+                a == b ? "保留 " + name(b) : name(a) + " 移到 " + name(b)
             }
             .joined(separator: "，")
     }
 
     var body: some View {
         GeometryReader { geo in
-            let layout = HarmonyLayout(geo.size, key: key, guide: comparing || reserveGuide, expanded: expanded)
+            let layout = HarmonyLayout(
+                geo.size, key: key, guide: comparing || reserveGuide, expanded: expanded, include: include)
             Canvas { ctx, size in
                 let top = layout.top
                 let rect = layout.rect
@@ -92,7 +97,7 @@ struct HarmonyKeyboard: View {
                             ctx.line(x, 26, x, 33, Ink.green, 2)
                             continue
                         }
-                        let color = Ink.hand(to.count == 4 && i == 0 ? .left : .right)
+                        let color = Ink.hand(to.count >= 4 && i == 0 ? .left : .right)
                         ctx.line(x, 6, end, 33, color, 2)
                         ctx.dot(x, 6, 4.7, color)
                         ctx.dot(x, 6, 2.8, .white)
@@ -126,7 +131,7 @@ struct HarmonyKeyboard: View {
         let down = to.contains(pitch)
         let old = comparing && from.contains(pitch)
         let held = old && from.firstIndex(of: pitch) == to.firstIndex(of: pitch)
-        let left = to.count == 4 && (pitch == to.first || (old && pitch == from.first))
+        let left = to.count >= 4 && (pitch == to.first || (old && pitch == from.first))
         let accent = held ? Ink.green : Ink.hand(left ? .left : .right)
         let upper: Color = down ? accent.opacity(0.75) : black ? Color(hex: 0x171C2C) : Ink.bg
         let lower: Color = down ? accent : black ? Color(hex: 0x30354C) : .white
@@ -142,15 +147,15 @@ struct HarmonyKeyboard: View {
 
         let ink: Color = down || black ? .white : old ? accent : Ink.muted
         let shortcut = expanded ? keyName(pitch) : ""
-        let labelY = r.maxY - (expanded ? 30 : 13)
-        if !shortcut.isEmpty {
+        let labelY = r.maxY - (expanded && (!black || r.height > 55) ? 30 : 13)
+        if !shortcut.isEmpty && (!black || r.height > 55) {
             ctx.label(
                 shortcut, x: x, y: r.maxY - 12, size: black ? 10 : 11,
                 color: down ? .white.opacity(0.84) : black ? Ink.dim : Ink.muted, weight: .semibold)
         }
         if down || old || pressed || pitch % 12 == 0 {
             ctx.label(
-                key.harmonyName(pitch), x: x, y: labelY, size: black ? (expanded ? 10 : 9.5) : (expanded ? 14 : 12),
+                name(pitch), x: x, y: labelY, size: black ? (expanded ? 10 : 9.5) : (expanded ? 14 : 12),
                 color: ink, weight: down || old ? .bold : .medium)
         }
         if pressed {

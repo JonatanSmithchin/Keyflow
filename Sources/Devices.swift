@@ -15,10 +15,10 @@ struct Devices: View {
     private var outputHint: String {
         if let message = m.audioProblem { return message }
         if m.routePaused { return "已暂停。确认输出设备后再恢复声音。" }
-        if m.output.wireless { return "无线声音可能有延迟。跟练时建议用有线耳机。" }
-        if m.output.isSpeaker { return "当前通过扬声器播放。想安静练习，请先把耳机接到 Mac。" }
         if m.volume == 0 { return "键间音量为零，可在「音色与音量」调整。" }
-        return "试音前请先调低音量。琴身音量也可以调低，避免两边同时发声。"
+        if !m.monitoring { return "开启「Mac 发声」后，按下琴键就能从 Mac 听到声音。" }
+        if m.output.wireless { return "无线声音可能有延迟。跟练时建议用有线耳机。" }
+        return "只听 Mac 时，请把琴身音量旋钮调到最低。USB 仍会传送按键和力度。"
     }
     var body: some View {
         VStack(alignment: .leading, spacing: 15) {
@@ -237,7 +237,7 @@ struct SoundSettings: View {
             Action("", "plus", 0, small: true) { m.transpose = min(12, m.transpose + 1) }
             Button("复位") { m.transpose = 0 }.buttonStyle(.link)
             Spacer()
-            SwitchControl(label: "真琴监听", value: $m.monitoring)
+            SwitchControl(label: "Mac 发声", value: $m.monitoring)
         }
         Text("移调只改变 Mac 播放的音高，按键提示和判分仍以谱面为准。音量只作用于键间。").font(.system(size: 12)).foregroundStyle(Ink.muted)
             .fixedSize(horizontal: false, vertical: true)

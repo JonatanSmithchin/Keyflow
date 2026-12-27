@@ -27,7 +27,13 @@ private struct Settings: Codable {
     var correction: Int
     var transpose: Int
     var continuous: Bool?
+    var freeFollowEnabled: Bool?
     var originalRows: Int?
+    // Keep the old on/off key so earlier installations reopen in reading mode.
+    var threeRows: Bool?
+    var readingRows: Int?
+    var enlargeCurrentRow: Bool?
+    var harmonyBookmark: String?
 }
 @MainActor extension Studio {
     func show(_ text: String, seconds: Double = 4.0) {
@@ -70,7 +76,10 @@ private struct Settings: Codable {
                 fullKeys = s.fullKeys
                 measuresPerRow = cap(s.measures, 2, 6)
                 continuous = s.continuous ?? false
-                originalRows = s.originalRows.map { cap($0, 1, 4) }
+                freeFollowEnabled = s.freeFollowEnabled ?? true
+                originalRows = s.originalRows.map { cap($0, 1, Self.readingChoices.upperBound) }
+                if let rows = s.readingRows { selectReadingRows(rows) }
+                enlargeCurrentRow = s.enlargeCurrentRow ?? false
                 labels = s.labels
                 guide = s.guide ?? (s.humming ? .hum : .off)
                 playOther = s.other
@@ -81,6 +90,12 @@ private struct Settings: Codable {
                 transpose = cap(s.transpose, -12, 12)
                 lessonIndex = library.firstIndex(where: { $0.id == s.lesson }) ?? 0
                 if style == .original && originalURL == nil { style = .staff }
+                focus = s.threeRows == true && page == .score && style.usesScoreRows
+                if let bookmark = s.harmonyBookmark,
+                    let unit = HarmonyUnit.allCases.first(where: { $0.id == bookmark })
+                {
+                    harmonyUnit = unit
+                }
                 hands = allowedHands.contains(s.hands) ? s.hands : allowedHands.first ?? .both
                 practiceSpeeds = (s.practiceSpeeds ?? [:]).filter { (25...240).contains($0.value) }
                 if lesson.id == s.lesson {
@@ -94,7 +109,7 @@ private struct Settings: Codable {
                 page = .score
             }
         } catch { storageError = "无法打开本机练习目录。仍可试弹，但暂时无法保存。" }
-        reset(page == .pulse && saved.isEmpty)
+        reset()
         opening = false
         if hardware { prepareInput() }
         saveMonitor = objectWillChange.debounce(for: .seconds(0.8), scheduler: RunLoop.main)
@@ -132,7 +147,9 @@ private struct Settings: Codable {
             humming: guide != .off, guide: guide, other: playOther, tempo: tempo, practiceSpeeds: practiceSpeeds,
             page: page, lesson: lesson.id, loopBar: loopBar, throughBar: throughBar,
             preferred: preferred, channel: channel, correction: correction, transpose: transpose,
-            continuous: continuous, originalRows: originalRows)
+            continuous: continuous, freeFollowEnabled: freeFollowEnabled, originalRows: originalRows,
+            threeRows: readingScore, readingRows: readingRows, enlargeCurrentRow: enlargeCurrentRow,
+            harmonyBookmark: harmonyUnit.id)
         writeJSON(prefs, at: "settings.json")
     }
     func saveAttempt(_ a: Attempt) {
@@ -200,7 +217,10 @@ private struct Settings: Codable {
             if next != nil && panel == .microphone { panel = .device }
             if old != nil {
                 let wasPlaying = live
+                if panel == .importing { intake.recordingPitch = false }
                 if wasPlaying { finish(report: false) }
+                cancelPractice()
+                clearFreeKeys()
                 audio.silence()
                 playedOnMIDI = []
                 if next == nil {
@@ -216,7 +236,7 @@ private struct Settings: Codable {
             refreshUSB()
             if let next {
                 if monitoring && !routePaused { prepareSound() }
-                show("已接入 \(next.name)，请按一个琴键。")
+                show("已接入 \(next.name)。只听 Mac 时，请把琴身音量旋钮调到最低。")
             }
         }
         if midiSources != sources { midiSources = sources }
@@ -224,6 +244,7 @@ private struct Settings: Codable {
     }
     func setInputChannel(_ newValue: Int) {
         guard newValue != channel else { return }
+        clearFreeKeys()
         audio.silence()
         testKeys = []
         pedalDown = false
@@ -240,6 +261,7 @@ private struct Settings: Codable {
         guard output != new else { return }
         output = new
         routePaused = true
+        clearFreeKeys()
         if harmonyActive { clearHarmonyInput() }
         audio.suspend()
         if playing { stopReplay() }
@@ -277,6 +299,8 @@ private struct Settings: Codable {
         signal.observe(e)
         if e.kind == .allOff {
             if harmonyActive { clearHarmonyInput() }
+            if panel == .importing { intake.endPitchGroup() }
+            clearFreeKeys()
             for p in Array(playedOnMIDI) { keyUp(p, at: e.time) }
             testKeys = []
             setPedal(false, at: e.time)
@@ -308,6 +332,10 @@ private struct Settings: Codable {
         }
         let pitch = e.number + correction
         guard (0...127).contains(pitch) else { return }
+        if panel == .importing && intake.recordingPitch {
+            intake.editPitch(pitch, event: e, on: self)
+            return
+        }
         // Free MIDI audition on the example keyboard. Held common tones survive
         // a change of voicing. A real attack takes over from automatic playback.
         if harmonyActive {
@@ -320,21 +348,22 @@ private struct Settings: Codable {
         }
         if e.kind == .up {
             if testKeys.remove(pitch) != nil { audio.release(pitch) }
-            if playedOnMIDI.contains(pitch) { keyUp(pitch, at: e.time) }
+            if playedOnMIDI.contains(pitch) || freeMIDIKeys.contains(pitch) {
+                keyUp(pitch, at: e.time, fromMIDI: true)
+            }
             return
         }
-        if panel == .importing && intake.phase == .edit && intake.recordingPitch {
-            intake.modify(pitch: pitch)
-            intake.audition(pitch, self)
-        } else if panel == .device || panel == .settings {
+        if panel == .device || panel == .settings {
             testKeys.insert(pitch)
             if monitoring && !routePaused {
                 audio.note(pitch, velocity: UInt8(e.value))
                 audioProblem = audio.lastError
             }
         } else if panel == nil && page != .history {
-            if playedOnMIDI.contains(pitch) { keyUp(pitch, at: e.time) }
-            let wasDown = pedalDown
+            if playedOnMIDI.contains(pitch) || freeMIDIKeys.contains(pitch) {
+                keyUp(pitch, at: e.time, fromMIDI: true)
+            }
+            let wasDown = !playing && pedalDown
             keyDown(pitch, at: e.time, velocity: e.value, channel: e.channel)
             if wasDown && !pedalDown { setPedal(true, at: e.time) }
         }

@@ -59,7 +59,8 @@ struct SeekTrack: View {
                             .background(Ink.surface, in: RoundedRectangle(cornerRadius: 7))
                             .shadow(color: Ink.surface.opacity(0.15), radius: 4, y: 2)
                             .frame(width: tipWidth)
-                            .offset(x: place - tipWidth / 2, y: -29).allowsHitTesting(false)
+                            .offset(x: place - tipWidth / 2, y: m.readingScore && !compact ? 29 : -29)
+                            .allowsHitTesting(false)
                     }
                 }
                 .frame(width: width, height: 32, alignment: .leading)
@@ -104,6 +105,7 @@ struct SeekTrack: View {
 struct PlaybackControls: View {
     @ObservedObject var m: Studio
     var compact = false
+    var hideTitle = false
     var stop: () -> Void
     private var playLabel: String { m.paused ? (m.progress >= m.until ? "从头播放" : "继续") : "暂停" }
     private func jumpLabel(_ sign: Int) -> String {
@@ -120,12 +122,16 @@ struct PlaybackControls: View {
     }
     var body: some View {
         HStack(spacing: compact ? 7 : 10) {
-            if !compact {
+            if !compact && !hideTitle {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(m.page == .score ? m.lesson.title : "节奏跟随")
                         .font(.system(size: 18, weight: .bold)).lineLimit(1).truncationMode(.middle)
-                    Text(m.mode == .demo ? m.hands.rawValue + "示范" : m.example ? "跟拍示例" : "演奏回放")
-                        .font(.system(size: 12, weight: .medium)).foregroundStyle(Ink.muted)
+                    Text(
+                        m.mode == .demo
+                            ? m.hands.rawValue + (m.rowDemo == nil ? "示范" : "单行示范")
+                            : m.example ? "跟拍示例" : "演奏回放"
+                    )
+                    .font(.system(size: 12, weight: .medium)).foregroundStyle(Ink.muted)
                 }
                 .frame(minWidth: 88, maxWidth: 167, alignment: .leading)
             }

@@ -478,6 +478,14 @@ struct Follower {
     var last: Hit?
     var anchors: [(beat: Double, time: Double)] = []
     var bpm: Int? { period.map { Int((60 / $0).rounded()) } }
+    mutating func restartTiming() {
+        anchors.removeAll()
+        period = nil
+        last = nil
+        previousTime = -1
+        expectedTime = 0
+        segment += 1
+    }
     func at(_ index: Int) -> Double {
         if let p = positions, !p.isEmpty {
             if index < p.count { return p[index] }
@@ -495,11 +503,9 @@ struct Follower {
         }
         let skippedSlots = positions == nil ? 0 : max(0, skipping)
         let predictedGap = slot < 0 ? 1 : at(slot + 1 + skippedSlots) - at(slot)
-        let reset = slot >= 0 && time - previousTime > max(3.0, (period ?? 0.8) * (predictedGap + 2.2))
+        let reset = last != nil && time - previousTime > max(3.0, (period ?? 0.8) * (predictedGap + 2.2))
         if reset {
-            anchors.removeAll()
-            period = nil
-            segment += 1
+            restartTiming()
             if positions == nil { slot = ((Int(at(slot)) / grid.beats) + 1) * grid.slots.count - 1 }
         }
         let oldSlot = slot

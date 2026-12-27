@@ -39,12 +39,14 @@ struct HarmonyStudy: View {
     @ObservedObject var m: Studio
     @ObservedObject var player: HarmonyPlayer
     let context: HarmonyContext?
+    var returnToCourse: (() -> Void)?
     @State private var exercise: HarmonyExercise
     @State private var selected = 1
     @State private var hint = false
 
-    init(m: Studio, key: TonalKey, context: HarmonyContext? = nil) {
+    init(m: Studio, key: TonalKey, context: HarmonyContext? = nil, returnToCourse: (() -> Void)? = nil) {
         self.m = m
+        self.returnToCourse = returnToCourse
         self.player = m.harmonyPlayer
         self.context = context
         // The first comparison in the direct lesson is F → Dm.
@@ -134,9 +136,9 @@ struct HarmonyStudy: View {
         let pair = exercise.pair(for: selected)
         return HStack(spacing: 16) {
             HStack(spacing: 12) {
-                Text(pair[0].chord.symbol)
+                Text(pair[0].chord?.symbol ?? "")
                 Image(systemName: "arrow.right").font(.system(size: 20, weight: .medium)).foregroundStyle(Ink.muted)
-                Text(pair[1].chord.symbol).foregroundStyle(Ink.brand)
+                Text(pair[1].chord?.symbol ?? "").foregroundStyle(Ink.brand)
             }
             .font(numeral(32)).fixedSize()
             FineLine(vertical: true).frame(height: 32)
@@ -187,6 +189,9 @@ struct HarmonyStudy: View {
             .menuStyle(.borderlessButton).fixedSize().help("仅改变练习示例的调性，保留原谱和 Mac 发声移调")
             if standalone {
                 FineLine(vertical: true).frame(height: 19)
+                if let returnToCourse {
+                    Action("跟书学", "book", 3, small: true, action: returnToCourse)
+                }
                 Action("返回" + m.page.rawValue, "arrow.uturn.backward", 4, small: true) { m.leaveHarmony() }
                     .help("返回刚才的页面 · Esc")
             }
@@ -290,7 +295,7 @@ struct HarmonyStudy: View {
     private var keyboardHint: String {
         let general = "点琴键，或用电脑键盘试弹"
         guard hint, selected == 1, exercise.topic != .progression else { return general }
-        let hands = exercise.pair(for: selected).map { $0.chord.right.map(keyName) }
+        let hands = exercise.pair(for: selected).map { $0.chord?.right.map(keyName) ?? [] }
         guard hands.allSatisfy({ !$0.contains("") }) else { return general }
         let first = hands[0].joined(separator: " ")
         if exercise.topic == .inversion { return "按住 \(first)，点左侧低音" }
@@ -299,7 +304,7 @@ struct HarmonyStudy: View {
 
     private var playback: some View {
         let pair = exercise.pair(for: selected)
-        let pairName = pair.map { $0.chord.symbol }.joined(separator: " → ")
+        let pairName = pair.map { $0.chord?.symbol ?? "" }.joined(separator: " → ")
         let compare = standalone && exercise.topic != .progression
         let listen = Action("听 " + pairName, "play.fill", compare ? 1 : 0, small: !standalone) {
             player.play(pair, on: m)

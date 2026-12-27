@@ -130,6 +130,11 @@ struct EditScore: View {
                     if flow.listening {
                         PreviewReadout(m: flow.review, bar: flow.bar)
                     } else {
+                        // Keep the add button in place as a single note becomes a chord.
+                        let chord = distinctChord
+                        if let note = flow.selected, chord.count > 1 || flow.recordingPitch {
+                            chordRow(chord, selected: note)
+                        }
                         noteRow
                         controls
                     }
@@ -171,7 +176,7 @@ struct EditScore: View {
                 Spacer(minLength: 2)
                 Action("导出 MusicXML", "square.and.arrow.up", 0, small: true) { m.exportScore(flow.draft) }
                     .disabled(!flow.canSave)
-                Action(flow.existing ? "保存校对" : "加入曲库并练习", "pianokeys", 1) { flow.save(m) }.disabled(!flow.canSave)
+                Action(flow.existing ? "保存校对" : "加入曲库", "pianokeys", 1) { flow.save(m) }.disabled(!flow.canSave)
             }
         }
         .frame(height: height)
@@ -250,12 +255,10 @@ struct EditScore: View {
                 }
             } else if let n = flow.selected, let i = flow.pick {
                 Action("", "chevron.backward", 4, small: true) { flow.stepNote(-1) }.disabled(i == 0).help("上一个音")
-                Tag(text: n.hand.rawValue, color: Ink.hand(n.hand))
-                Text(n.printedName).font(numeral(18)).foregroundStyle(Ink.hand(n.hand))
                 Text("第 \(format(n.beat-flow.start+1)) 拍").font(numeral(12, .medium)).foregroundStyle(Ink.muted)
+                Text(n.printedName).font(numeral(18)).foregroundStyle(Ink.hand(n.hand))
                 Action("", "chevron.forward", 4, small: true) { flow.stepNote(1) }.disabled(i + 1 >= flow.draftCount)
                     .help("下一个音")
-                Action("", "speaker.wave.2", 4, small: true) { flow.audition(n.pitch, m) }.help("试听选中的音")
             } else {
                 Text("这里没有音符").font(.system(size: 13)).foregroundStyle(Ink.muted)
             }
@@ -267,16 +270,40 @@ struct EditScore: View {
             }
             Spacer(minLength: 2)
             restMenu
-            Action("", "plus", 3, small: true) { flow.insert() }
-                .help(flow.restSelection == nil ? "添加音符" : "用音符替换选中的休止")
-            Action(flow.restSelection == nil ? "" : "删除休止", "trash", 4, small: true) {
+            addNote
+            Action("", "trash", 4, small: true) {
                 if flow.restSelection != nil { flow.removeRest() } else { flow.remove() }
             }
-            .disabled(flow.selected == nil && flow.restSelection == nil).help("移除选中的音符或休止 · Delete")
+            .disabled(flow.selected == nil && flow.restSelection == nil)
+            .help(flow.restSelection == nil ? "只删除选中的音 · Delete" : "删除选中的休止 · Delete")
             Action("", "arrow.uturn.backward", 4, small: true) { flow.undo() }.disabled(flow.undoStack.isEmpty)
-                .help("撤销校对")
+                .help("撤销校对 · ⌘Z")
         }
         .lineLimit(1).minimumScaleFactor(0.81).disabled(flow.listening)
+    }
+    @ViewBuilder private var addNote: some View {
+        if let n = flow.selected {
+            HStack(spacing: 0) {
+                Action("同拍加音", "plus", 3, small: true) { flow.insert() }
+                    .help("保留 \(n.printedName)，在同一拍加一个音，手别、声部和时值不变")
+                FineLine(vertical: true).frame(height: 15)
+                Menu {
+                    Button("在此音结束处加音") { flow.insertAfter() }
+                } label: {
+                    Image(systemName: "chevron.down").font(.system(size: 11, weight: .bold))
+                        .foregroundStyle(Ink.brand).frame(width: 26, height: 32).contentShape(Rectangle())
+                }
+                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                .accessibilityLabel("其他加音方式").help("在此音结束处加音")
+            }
+            .background(Ink.soft, in: RoundedRectangle(cornerRadius: 8))
+        } else if flow.restSelection != nil {
+            Action("转为音符", "plus", 3, small: true) { flow.insert() }
+                .help("用等时值的音符替换选中的休止")
+        } else {
+            Action("添加音符", "plus", 3, small: true) { flow.insert() }
+                .help("在本节起始处添加音符")
+        }
     }
     func format(_ n: Double) -> String {
         for d in [1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 14, 16, 24, 32]
@@ -408,21 +435,18 @@ struct EditScore: View {
             silenceControls(r)
         } else if let n = flow.selected {
             VStack(spacing: 9) {
-                HStack(spacing: 9) {
+                HStack(spacing: 7) {
                     Segment(titles: ["右手", "左手"], current: n.hand == .right ? 0 : 1) {
                         flow.modify(hand: $0 == 0 ? .right : .left)
                     }
-                    Spacer()
-                    if m.connected != nil {
+                    Spacer(minLength: 1)
+                    if m.connected != nil || flow.recordingPitch {
                         SwitchControl(label: "琴键改音", value: $flow.recordingPitch)
+                            .help("按一个键修改选中音，同时按多个键将它改成和弦。原有的其他音保留。")
                     }
                     symbolMenu(n)
-                    Spacer()
-                    Adjuster(label: "", value: n.printedName, canDown: n.pitch > 0, canUp: n.pitch < 127) {
-                        let p = n.pitch + $0
-                        flow.modify(pitch: p)
-                        flow.audition(p, m)
-                    }
+                    Spacer(minLength: 1)
+                    pitchControl(n)
                 }
                 HStack(spacing: 11) {
                     Adjuster(
@@ -442,8 +466,75 @@ struct EditScore: View {
             }
             .padding(11).background(Ink.bg, in: RoundedRectangle(cornerRadius: 12)).disabled(flow.listening)
         } else {
-            Text("点加号补音，也可在「休止」中补写空拍。").font(.system(size: 13)).foregroundStyle(Ink.muted).frame(height: 95)
+            Text("点「添加音符」写入第一个音，也可用「添加休止」补写空拍。")
+                .font(.system(size: 13)).foregroundStyle(Ink.muted).frame(height: 95)
         }
+    }
+    private func pitchControl(_ note: StaffNote) -> some View {
+        HStack(spacing: 4) {
+            Action("", "chevron.down", 0, small: true) { changePitch(note.pitch - 1) }
+                .disabled(note.pitch <= 0).accessibilityLabel("降半音").help("选中音降半音")
+            Button {
+                flow.audition(note.pitch, m)
+            } label: {
+                HStack(spacing: 4) {
+                    Text(note.printedName).font(numeral(14, .semibold))
+                    Image(systemName: "speaker.wave.2").font(.system(size: 11))
+                }
+                .foregroundStyle(Ink.hand(note.hand)).frame(minWidth: 52, minHeight: 32)
+            }
+            .buttonStyle(Pressed()).help("试听选中的音")
+            Action("", "chevron.up", 0, small: true) { changePitch(note.pitch + 1) }
+                .disabled(note.pitch >= 127).accessibilityLabel("升半音").help("选中音升半音")
+        }
+    }
+    private func changePitch(_ pitch: Int) {
+        flow.modify(pitch: pitch)
+        if let value = flow.selected?.pitch, value == pitch { flow.audition(value, m) }
+    }
+    private var distinctChord: [StaffNote] {
+        var seen = Set<Int>()
+        return flow.selectedChord.filter { seen.insert($0.pitch).inserted }
+    }
+    private func chordRow(_ chord: [StaffNote], selected: StaffNote) -> some View {
+        HStack(spacing: 7) {
+            if chord.count > 1 {
+                Text("同拍和弦").foregroundStyle(Ink.muted).fixedSize()
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 4) {
+                            ForEach(chord, id: \.pitch) { tone in
+                                let active = tone.pitch == selected.pitch
+                                Button {
+                                    flow.select(tone)
+                                    flow.audition(tone.pitch, m)
+                                } label: {
+                                    Text(tone.printedName).font(numeral(13, .semibold))
+                                        .foregroundStyle(active ? .white : Ink.hand(tone.hand))
+                                        .padding(.horizontal, 8).frame(height: 26)
+                                        .background(
+                                            active ? Ink.hand(tone.hand) : .white,
+                                            in: RoundedRectangle(cornerRadius: 7))
+                                }
+                                .buttonStyle(Pressed()).accessibilityAddTraits(active ? .isSelected : [])
+                                .help("选中并试听 \(tone.printedName)")
+                            }
+                        }
+                    }
+                    .onChange(of: selected, initial: true) { _, note in proxy.scrollTo(note.pitch) }
+                }
+                .frame(height: 26)
+                Action("听和弦", "speaker.wave.2", 4, small: true) { flow.audition(chord.map(\.pitch), m) }
+                    .fixedSize().help("试听同手、同声部、同拍且等时值的音")
+            }
+            if flow.recordingPitch {
+                Text("单按改所选音，齐按补成和弦").foregroundStyle(Ink.green).fixedSize()
+                if chord.count <= 1 { Spacer() }
+            }
+        }
+        .padding(.horizontal, 9).frame(height: 32)
+        .background(Ink.bg, in: RoundedRectangle(cornerRadius: 9))
+        .font(.system(size: 12, weight: .medium))
     }
     var restMenu: some View {
         Menu {

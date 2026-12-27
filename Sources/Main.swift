@@ -1,9 +1,9 @@
 import AppKit
 import SwiftUI
 
-@MainActor final class Delegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+@MainActor final class Delegate: NSObject, NSApplicationDelegate {
     let studio = Studio()
-    var window: NSWindow!
+    private var practiceWindow: PracticeWindow!
     var monitor: Any?
     var wheelDelta = 0.0
     var wheelTime = 0.0
@@ -16,27 +16,29 @@ import SwiftUI
         }
         setupMenu()
         studio.startSession()
-        let visible = NSScreen.main?.visibleFrame.size ?? NSSize(width: 1440, height: 900)
-        let w = min(1290, max(968, visible.width * 0.9))
-        let h = min(860, max(665, visible.height * 0.92))
-        window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: w, height: h),
-            styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered,
-            defer: false)
-        window.title = "键间 · Keyflow"
-        window.titleVisibility = .hidden
-        window.titlebarAppearsTransparent = true
-        window.isMovableByWindowBackground = true
-        window.minSize = NSSize(width: 950, height: 650)
-        window.delegate = self
-        studio.micInForeground = { [weak self] in NSApp.isActive && self?.window?.isKeyWindow == true }
-        window.backgroundColor = .white
-        let host = NSHostingView(rootView: Room(m: studio))
-        host.sizingOptions = []
-        window.contentView = host
+        if args.contains("--harmony") { studio.studyHarmony() }
+        let readingCount =
+            args.firstIndex(of: "--reading-rows")
+            .flatMap { i in
+                i + 1 < args.count ? Int(args[i + 1]) : nil
+            } ?? (args.contains("--three-rows") ? 3 : nil)
+        if let readingCount, studio.page == .score {
+            if !studio.style.usesScoreRows {
+                studio.style = studio.originalURL == nil ? .staff : .original
+            }
+            studio.selectReadingRows(readingCount)
+            studio.focus = true
+        }
+        practiceWindow = PracticeWindow(studio: studio)
+        let window = practiceWindow.window
         window.center()
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        if args.contains("--full-screen") {
+            DispatchQueue.main.async {
+                if window.isVisible && !window.styleMask.contains(.fullScreen) { window.toggleFullScreen(nil) }
+            }
+        }
         // An explicit file opens in the normal, unsaved proofreading flow.
         if let i = args.firstIndex(of: "--review"), i + 1 < args.count {
             let file = URL(fileURLWithPath: args[i + 1])
@@ -50,6 +52,7 @@ import SwiftUI
         }
     }
     func handle(_ e: NSEvent) -> NSEvent? {
+        let window = practiceWindow.window
         guard e.window === window else { return e }
         if e.type == .scrollWheel && studio.page == .score && studio.style.usesScoreRows && studio.panel == nil
             && !studio.studyingHarmony
@@ -68,7 +71,9 @@ import SwiftUI
             studio.releaseHarmonyKey(pitch, from: .keyboard)
             return nil
         }
-        if !studio.mic.armed, e.type == .keyUp, let p = macKeys[e.keyCode], studio.held.contains(p) {
+        if !studio.mic.armed, e.type == .keyUp, let p = macKeys[e.keyCode],
+            studio.freeLocalKeys.contains(p) || (studio.held.contains(p) && !studio.playedOnMIDI.contains(p))
+        {
             studio.keyUp(p)
             return nil
         }
@@ -99,6 +104,8 @@ import SwiftUI
                 studio.intake.stop(studio)
             } else if studio.panel != nil {
                 studio.panel = nil
+            } else if studio.harmonyReading {
+                studio.harmonyReading = false
             } else if studio.studyingHarmony {
                 studio.leaveHarmony()
             } else if studio.mic.armed {
@@ -107,11 +114,14 @@ import SwiftUI
                 studio.stopReplay()
             } else if studio.live {
                 studio.finish()
+            } else if studio.practiceArmed {
+                studio.cancelPractice()
             } else {
                 studio.focus = false
             }
             return nil
         }
+        if studio.harmonyReading { return e }
         if studio.harmonyActive {
             if e.keyCode == 49 {
                 if !e.isARepeat { studio.harmonyPlayer.togglePause() }
@@ -151,7 +161,7 @@ import SwiftUI
         }
         if e.keyCode == 49 {
             if !e.isARepeat {
-                if !studio.mic.armed && studio.mode == .ready && studio.page == .score {
+                if !studio.mic.armed && !studio.practiceArmed && studio.mode == .ready && studio.page == .score {
                     studio.replay(demo: true)
                 } else {
                     studio.primary()
@@ -229,11 +239,6 @@ import SwiftUI
             [path], withApplicationAt: URL(fileURLWithPath: "/System/Applications/TextEdit.app"),
             configuration: NSWorkspace.OpenConfiguration(), completionHandler: nil)
     }
-    func windowDidResignKey(_ notification: Notification) {
-        if studio.harmonyActive { studio.clearHarmonyInput() }
-        studio.lostMicFocus()
-        for p in studio.held.subtracting(studio.playedOnMIDI) { studio.keyUp(p) }
-    }
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
     func applicationWillTerminate(_ n: Notification) {
         studio.shutdown()
@@ -252,6 +257,10 @@ import SwiftUI
             preview.contentView = host
             host.frame = box
             host.layoutSubtreeIfNeeded()
+            if CommandLine.arguments.contains("--harmony") {
+                RunLoop.current.run(until: Date().addingTimeInterval(0.12))
+                host.layoutSubtreeIfNeeded()
+            }
             host.displayIfNeeded()
             guard let bitmap = host.bitmapImageRepForCachingDisplay(in: box) else { return }
             host.cacheDisplay(in: box, to: bitmap)
@@ -276,8 +285,78 @@ import SwiftUI
             }
             ScoreAudit.run(&sample)
             studio.navigate(.score)
+            sample.referenceID = UUID().uuidString
+            sample.originalName = file.lastPathComponent
             studio.imported = [sample]
             studio.choose(Lesson.library.count)
+            // Exercise the actual PDF viewport without storing a library entry.
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            studio.folder = root
+            defer {
+                studio.folder = nil
+                try? FileManager.default.removeItem(at: root)
+            }
+            if let url = studio.sourceURL(sample) {
+                try? FileManager.default.createDirectory(
+                    at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? FileManager.default.createSymbolicLink(at: url, withDestinationURL: file)
+                studio.style = .original
+                studio.originalRows = 2
+                shot("twoRows", 1290, 777)
+                studio.focus = true
+                studio.selectReadingRows(3)
+                shot("threeRows", 1290, 777)
+                shot("threeRowsSmall", 950, 650)
+                if args.contains("--reading") {
+                    for count in 4...5 {
+                        studio.selectReadingRows(count)
+                        shot("reading\(count)", 1290, 777)
+                        shot("reading\(count)Small", 950, 650)
+                        studio.enlargeCurrentRow = true
+                        shot("reading\(count)Large", 1290, 777)
+                        studio.enlargeCurrentRow = false
+                    }
+                    studio.turnRows(3)
+                    shot("readingCrossPage", 1290, 777)
+                    studio.turnRows(1000)
+                    shot("readingEnd", 1290, 777)
+                    studio.manualTop = nil
+                    if (sample.systems?.count ?? 0) >= 4 {
+                        studio.toggleRowDemo(3)
+                        if studio.playing {
+                            studio.togglePause()
+                            shot("rowPlaying", 950, 650)
+                            studio.stopReplay()
+                        }
+                    }
+                    studio.replay(demo: true)
+                    studio.togglePause()
+                    studio.enlargeCurrentRow = true
+                    shot("readingPlayback", 950, 650)
+                    studio.stopReplay()
+                    studio.enlargeCurrentRow = false
+                    studio.measuresPerRow = 3
+                    for style in [ScoreStyle.staff, .number] {
+                        studio.style = style
+                        studio.labels = true
+                        let prefix = style == .staff ? "staff" : "number"
+                        for count in 4...5 {
+                            studio.selectReadingRows(count)
+                            shot("\(prefix)\(count)", 1290, 777)
+                            shot("\(prefix)\(count)Small", 950, 650)
+                        }
+                        studio.enlargeCurrentRow = true
+                        shot("\(prefix)LargeSmall", 950, 650)
+                        studio.enlargeCurrentRow = false
+                    }
+                    studio.focus = false
+                    studio.style = .original
+                    shot("readingTools", 950, 650)
+                    return
+                }
+                studio.focus = false
+                studio.style = .staff
+            }
             studio.panel = .importing
             let flow = studio.intake
             flow.load(file, studio)
@@ -293,6 +372,33 @@ import SwiftUI
                 shot("scrub-\(bar)", 1260, 810)
                 flow.stop(studio)
             }
+            return
+        }
+        if args.contains("--harmony") {
+            studio.navigate(.score)
+            studio.studyHarmony()
+            shot("first", 950, 650)
+            shot("lesson")
+            studio.harmonyReading = true
+            shot("beginnerBook", 950, 650)
+            studio.harmonyUnit = HarmonyUnit.allCases.last!
+            shot("advancedBook")
+            studio.harmonyReading = false
+            studio.harmonyHardFirst = true
+            shot("cadence", 950, 650)
+            studio.harmonyHardFirst = false
+            studio.harmonyUnit = HarmonyUnit.allCases[1]
+            shot("scale", 950, 650)
+            if let triad = HarmonyBook.orem.lessons.first(where: { $0.chapter == 8 }) {
+                studio.harmonyUnit = triad
+                shot("triad", 950, 650)
+            }
+            let longest = HarmonyUnit.allCases.max { $0.principle.count < $1.principle.count }
+            studio.harmonyUnit = longest ?? .first
+            shot("dense", 950, 650)
+            studio.harmonyReview = true
+            shot("review", 950, 650)
+            studio.leaveHarmony()
             return
         }
         shot("pulse")
@@ -371,6 +477,13 @@ import SwiftUI
                 studio.intake.jump(2)
                 shot("reviewScore")
                 shot("reviewSmall", 950, 650)
+                if studio.intake.selected != nil {
+                    studio.intake.recordingPitch = true
+                    studio.intake.insert()
+                    shot("reviewChordSmall", 950, 650)
+                    studio.intake.undo()
+                    studio.intake.recordingPitch = false
+                }
                 studio.intake.listen(studio)
                 studio.intake.review.seek(to: studio.intake.review.until * 0.59)
                 shot("reviewSeek", 950, 650)
@@ -394,7 +507,8 @@ import SwiftUI
         studio.choose(0)
         studio.hands = .both
         studio.continuous = true
-        studio.reset()
+        studio.armPractice()
+        shot("armed", 950, 650)
         let onset = studio.now
         for (p, t) in [
             (48, 0.0), (60, 0.029), (62, 0.71), (52, 1.42), (64, 1.502), (65, 2.14),
@@ -405,6 +519,18 @@ import SwiftUI
         }
         shot("following")
         studio.finish()
+        shot("freeAfterPractice", 950, 650)
+        for (index, step) in studio.steps.dropFirst(16).prefix(6).enumerated() {
+            let t = onset + 10 + Double(index) * 0.5
+            for key in step.keys { studio.keyDown(key.pitch, at: t) }
+            for key in step.keys { studio.keyUp(key.pitch, at: t + 0.2) }
+        }
+        shot("freeFollowing", 950, 650)
+        studio.focus = true
+        studio.selectReadingRows(3)
+        shot("threeStaffRows", 950, 650)
+        studio.focus = false
+        studio.open(.report)
         shot("duetReport")
         shot("duetReportSmall", 950, 650)
         studio.panel = nil

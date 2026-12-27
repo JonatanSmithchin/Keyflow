@@ -64,6 +64,7 @@ import Foundation
         flow.navigate(.score)
         flow.continuous = true
         flow.changeHands(.right)
+        flow.armPractice()
         let beginning = flow.now
         func press(_ pitch: Int, _ seconds: Double) {
             flow.keyDown(pitch, at: beginning + seconds, velocity: 92, channel: 1)
@@ -91,6 +92,7 @@ import Foundation
         flow.restore(practice)
         check(flow.omissions.count == 1 && flow.practiceBar == 1, "restore continuous take")
         flow.changeHands(.both)
+        flow.armPractice()
         press(60, 10)
         press(62, 10.72)
         check(flow.cursor == 2 && flow.omissions.count == 1 && flow.omissions.first?.pitch == 48, "partial chord")
@@ -102,6 +104,7 @@ import Foundation
         flow.finish()
         check(flow.omissions.count == 2 && flow.omissions.last?.pitch == 55, "omissions stop at performed portion")
         flow.reset()
+        flow.armPractice()
         for (index, step) in flow.steps.enumerated() {
             for (j, n) in step.keys.enumerated() {
                 press(n.pitch, 20 + step.beat * 0.65 + Double(j) * 0.008)
@@ -114,6 +117,7 @@ import Foundation
         flow.finish()
         flow.reset()
         flow.changeHands(.right)
+        flow.armPractice()
         press(60, 120)
         press(62, 120.72)
         press(64, 121.44)
@@ -139,12 +143,20 @@ import Foundation
         let model = Studio()
         model.audio.disabled = true
         check(model.example && model.hits.count == 8, "example")
+        let exampleIDs = model.hits.map(\.id)
+        model.keyDown(60)
+        model.keyUp(60)
+        check(
+            !model.live && model.clock == nil && model.hits.map(\.id) == exampleIDs && model.saved.isEmpty,
+            "free playing leaves the rhythm example untouched")
+        model.armPractice()
         model.keyDown(60)
         model.keyUp(60)
         check(model.live && model.hits.count == 1 && model.bpm == nil, "replaced demo with real input")
         model.finish()
-        check(model.saved.count == 1 && model.panel == .report, "review")
+        check(model.saved.count == 1 && model.panel == nil && !model.practiceArmed, "optional rhythm review")
         model.navigate(.score)
+        model.armPractice()
         model.keyDown(62)
         model.keyUp(62)
         check(model.cursor == 0 && model.hits.first?.pitchMiss == true, "wrong pitch")
@@ -198,6 +210,7 @@ import Foundation
         a1.correction = 12
         a1.transpose = 3
         a1.volume = 0.33
+        a1.armPractice()
         let base = a1.now
         func deliver(_ kind: KeyMessage.Kind, _ n: Int, _ v: Int, _ d: Double) {
             a1.inputEvent(KeyMessage(kind: kind, number: n, value: v, channel: 6, time: base + d))

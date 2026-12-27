@@ -90,10 +90,11 @@ struct Header: View {
 }
 struct Toolbar: View {
     @ObservedObject var m: Studio
+    var narrow = false
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: m.readingScore ? 7 : 10) {
             if m.playing {
-                PlaybackControls(m: m) { m.stopReplay() }
+                PlaybackControls(m: m, hideTitle: m.readingScore && narrow) { m.stopReplay() }
             } else {
                 if m.page == .pulse {
                     Text("节奏跟随").font(.system(size: 25, weight: .bold)).padding(.trailing, 6)
@@ -111,15 +112,16 @@ struct Toolbar: View {
                         .padding(.horizontal, 15).frame(height: 38).whitePanel(radius: 11)
                     }
                     .buttonStyle(Pressed()).help("选择拍号和节奏型")
-                    if !m.live && !m.playing && m.mode == .ready {
-                        Text(m.mic.armed ? "弹一个音起拍" : "等你起拍").font(.system(size: 13)).foregroundStyle(Ink.muted)
+                    if m.mic.armed && !m.live {
+                        Text("弹一个音起拍").font(.system(size: 13)).foregroundStyle(Ink.muted)
                     }
                 } else {
                     Button {
                         m.open(.lessons)
                     } label: {
                         HStack(spacing: 10) {
-                            Text(m.lesson.title).font(.system(size: 24, weight: .bold)).lineLimit(1)
+                            Text(m.lesson.title).font(.system(size: m.readingScore ? 19 : 24, weight: .bold))
+                                .lineLimit(1)
                                 .truncationMode(.middle)
                             Image(systemName: "chevron.down").font(.system(size: 13, weight: .bold))
                                 .foregroundStyle(Ink.muted)
@@ -131,21 +133,27 @@ struct Toolbar: View {
                     } else {
                         Segment(
                             titles: m.allowedHands.map(\.rawValue),
-                            current: m.allowedHands.firstIndex(of: m.hands) ?? 0
+                            current: m.allowedHands.firstIndex(of: m.hands) ?? 0, compact: narrow && m.readingScore
                         ) { i in
                             m.changeHands(m.allowedHands[i])
                         }
                         .padding(.leading, 6)
                     }
-                    Text("\(m.lesson.meter)/\(m.lesson.denominator) 拍").font(.system(size: 13, weight: .medium))
-                        .foregroundStyle(Ink.muted).padding(.leading, 3)
+                    if !m.readingScore {
+                        Text("\(m.lesson.meter)/\(m.lesson.denominator) 拍").font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(Ink.muted).padding(.leading, 3)
+                    }
                 }
                 Spacer()
-                if m.page == .score && !m.live && !m.playing && !m.mic.armed {
-                    Action("导入乐谱", "square.and.arrow.down") { m.open(.importing) }
+                if m.page == .score && !m.live && !m.practiceArmed && !m.mic.armed {
+                    Action(m.mode == .review || m.readingScore || narrow ? "" : "导入乐谱", "square.and.arrow.down") {
+                        m.open(.importing)
+                    }
+                    .accessibilityLabel("导入乐谱").help("导入乐谱 · ⌘O")
                 }
                 if m.mode == .review {
-                    Action("复盘", "chart.bar.xaxis") { m.open(.report) }
+                    Action(narrow && m.page == .score ? "" : "复盘", "chart.bar.xaxis") { m.open(.report) }
+                        .accessibilityLabel("复盘").help("复盘")
                 }
                 if m.mic.armed {
                     if m.live { Text(timeLabel(m.elapsed)).font(numeral(15, .semibold)).foregroundStyle(Ink.muted) }
@@ -155,32 +163,66 @@ struct Toolbar: View {
                 } else if m.live {
                     Text(timeLabel(m.elapsed)).font(numeral(15, .semibold)).foregroundStyle(Ink.muted)
                     Action("结束练习", "stop.fill", 2) { m.finish() }
+                } else if m.practiceArmed {
+                    Tag(text: m.previousPass == nil ? "等待第一个音" : "按键开始下一遍", color: Ink.green)
+                    Action(m.previousPass == nil ? "取消练习" : "结束练习", "stop.fill") { m.cancelPractice() }
+                        .help("返回自由弹奏 · Esc")
                 } else {
                     if m.page == .score {
-                        Action("听示范", "play.fill", 1) { m.replay(demo: true) }.disabled(!m.isScoreAvailable)
+                        Action("听示范", "play.fill") { m.replay(demo: true) }.disabled(!m.isScoreAvailable)
+                            .help("播放" + m.rangeTitle + "。只听一行时点谱行左侧的播放按钮。")
                     } else if !m.hits.isEmpty {
                         Action(m.example ? "播放示例" : "回放", "play.fill") { m.replay() }
-                    }
-                    if m.mode == .ready {
-                        if m.page == .pulse {
-                            Action("返回示例", "arrow.uturn.backward", 3) { m.reset(true) }
-                        } else {
-                            Tag(text: "按键即跟练", color: Ink.green)
-                        }
                     } else {
-                        Action(
-                            m.mode == .review ? "再练一次" : "开始练习",
-                            m.mode == .review ? "arrow.counterclockwise" : "record.circle", 1
-                        ) { m.reset() }
+                        Action("查看示例", "waveform.path.ecg", 3) { m.reset(true) }
                     }
+                    Action("开始练习", "record.circle", 1) { m.armPractice() }
+                        .fixedSize()
+                        .disabled(m.page == .score && !m.isScoreAvailable)
+                        .help("点此准备，按下第一个键开始计时和记录")
                 }
             }
-            Action("", m.focus ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right", 0) {
+            let score = m.page == .score && m.style.usesScoreRows
+            if m.readingScore {
+                ReadingRowsPicker(m: m)
+            }
+            Action(
+                score ? (m.readingScore ? "显示工具" : "\(m.readingRows) 行大谱") : "",
+                m.focus ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right",
+                m.readingScore ? 3 : 0
+            ) {
                 m.focus.toggle()
             }
-            .help("专注模式 · Esc 退出")
+            .fixedSize()
+            .help(score ? (m.readingScore ? "恢复工具栏和原有布局" : "收起琴键和工具栏，可选每屏 3、4 或 5 行。") : "专注模式 · Esc 退出")
         }
         .lineLimit(1).frame(height: 48)
+    }
+}
+private struct ReadingRowsPicker: View {
+    @ObservedObject var m: Studio
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(Studio.readingChoices, id: \.self) { count in
+                let selected = count == m.readingRows
+                Button {
+                    m.selectReadingRows(count)
+                } label: {
+                    Text("\(count) 行")
+                        .font(.system(size: 13, weight: selected ? .bold : .medium))
+                        .foregroundStyle(selected ? .white : Ink.muted)
+                        .frame(width: 41, height: 30)
+                        .background(selected ? Ink.brand : .clear, in: RoundedRectangle(cornerRadius: 8))
+                }
+                .buttonStyle(Pressed())
+                .accessibilityLabel("大谱每屏 \(count) 行")
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .help("每屏最多显示 \(count) 行，保留当前演奏位置")
+            }
+        }
+        .padding(3).background(.white, in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Ink.edge, lineWidth: 1))
+        .fixedSize()
     }
 }
 struct RhythmMini: View {
@@ -203,6 +245,23 @@ struct RhythmMini: View {
                 if sub.isEmpty { ctx.dot(x + 2, s.height / 2, 1.6, Ink.muted) }
             }
         }
+    }
+}
+struct FreePulse: View {
+    @ObservedObject var m: Studio
+    var body: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "pianokeys").font(.system(size: 32)).foregroundStyle(Ink.mint)
+            Text(m.freeKeys.isEmpty ? "自由弹奏" : m.freeKeys.sorted().map { pitchName($0) }.joined(separator: "  "))
+                .font(numeral(32, .semibold)).foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.6)
+            if m.mode == .review {
+                Text("上一遍 · \(m.hits.count) 个音 · \(timeLabel(m.elapsed))")
+                    .font(numeral(14, .medium)).foregroundStyle(Ink.dim)
+            } else {
+                Text("按住琴键查看音名").font(.system(size: 14)).foregroundStyle(Ink.dim)
+            }
+        }
+        .padding(.horizontal, 24).frame(maxWidth: .infinity, maxHeight: .infinity).background(Ink.surface)
     }
 }
 struct PulseMeter: View {
@@ -280,33 +339,52 @@ struct HintStrip: View {
     var compact = false
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: m.selected != nil ? "scope" : "waveform").font(.system(size: 15, weight: .semibold))
+            let picked = !m.freePlay && m.selected != nil
+            if m.readingScore && !m.mic.armed && !m.playing && !m.live {
+                Action(m.rangeTitle, "repeat", 3, small: true) { m.open(.range) }
+            }
+            if m.readingScore {
+                SwitchControl(label: "放大当前行", value: $m.enlargeCurrentRow)
+                    .fixedSize().help("给正在弹的谱行多留些高度，其他谱行仍然可见")
+            }
+            Image(systemName: picked ? "scope" : "waveform").font(.system(size: 15, weight: .semibold))
                 .foregroundStyle(Ink.brand)
             Text(m.hint).font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.text).lineLimit(2)
                 .minimumScaleFactor(0.9)
             Spacer()
-            if m.page == .score && m.lesson.isImport && !m.live && !m.playing && !m.mic.armed {
+            if m.page == .score && m.lesson.isImport && !m.live && !m.practiceArmed && !m.playing && !m.mic.armed {
                 Action("校对本节", "pencil", 3, small: true) {
                     m.intake.requestEdit(m.lesson, m, at: m.nowBar)
                 }
                 .help("在电子谱中修改第 \(m.nowBar) 小节")
             }
-            if m.selected != nil {
+            if picked {
                 Action("取消选中", "xmark", 4, small: true) { m.selectedID = nil }
-            } else if m.page == .pulse {
-                Text(m.mode == .live ? "空格结束" : "点音符查看详情").font(.system(size: 12)).foregroundStyle(Ink.muted)
-            } else if let pass = m.previousPass {
-                Text("上遍错 \(pass.hits.filter(\.pitchMiss).count) · 漏 \(pass.omissions?.count ?? 0)")
-                    .font(numeral(13, .semibold)).foregroundStyle(Ink.muted).fixedSize()
+            } else if m.previousPass != nil {
                 Action("上遍复盘", "chart.bar.xaxis", 3, small: true) { m.reviewPreviousPass() }
-            } else {
-                if let pair = m.matchedPairs.last, m.hands == .both {
+            } else if m.page == .score && m.practiceArmed && !m.live {
+                Text("Esc 取消").font(.system(size: 12)).foregroundStyle(Ink.muted)
+            } else if m.page == .pulse {
+                if m.live || m.example || m.playing {
+                    Text(m.live ? "空格结束" : "点音符查看详情").font(.system(size: 12)).foregroundStyle(Ink.muted)
+                }
+            } else if !m.freePlay {
+                if m.live, let pair = m.matchedPairs.last, m.hands == .both {
                     Text(abs(pair.milliseconds) < 18 ? "双手同步" : pair.lagging + "比另一手晚 \(abs(pair.milliseconds)) ms")
                         .font(numeral(13, .semibold))
                         .foregroundStyle(abs(pair.milliseconds) > 70 ? Ink.ochre : Ink.green)
                 } else {
-                    Text(m.lesson.isImport ? "点小节可单练" : "1 指为拇指").font(.system(size: 12)).foregroundStyle(Ink.muted)
+                    Text(m.playing ? "Esc 停止" : m.lesson.isImport ? "点小节可单练" : "1 指为拇指")
+                        .font(.system(size: 12)).foregroundStyle(Ink.muted)
                 }
+            }
+            if m.freePlay && m.page == .score {
+                if m.freeFollowEnabled {
+                    Action("重新定位", "scope", 4, small: true) { m.relocateFreeScore() }
+                        .help("从选定范围内的任意位置重新起弹。也可以手动翻到目标谱行再弹。")
+                }
+                SwitchControl(label: "自动跟谱", value: $m.freeFollowEnabled)
+                    .help("自由弹奏时高亮当前音并自动翻页。只在所选范围内跟谱，不计分、不保存。")
             }
         }
         .padding(.horizontal, 22).frame(height: compact ? 36 : 42)
@@ -316,15 +394,17 @@ struct Room: View {
     @ObservedObject var m: Studio
     var body: some View {
         GeometryReader { geo in
-            let tight = geo.size.height < 778
+            let tight = geo.size.height < 778 || m.readingScore
             let analysis = m.page == .score && m.style == .tonality
-            let margin: CGFloat = geo.size.width > 1330 ? 50 : geo.size.width >= 1070 ? 32 : 21
+            let margin: CGFloat =
+                m.readingScore && !m.studyingHarmony
+                ? 12 : geo.size.width > 1330 ? 50 : geo.size.width >= 1070 ? 32 : 21
             ZStack {
                 Ink.bg
                 VStack(spacing: 0) {
-                    if !m.focus {
+                    if !m.focus || m.studyingHarmony {
                         Header(m: m, compact: geo.size.width < 1100)
-                    } else {
+                    } else if !m.readingScore {
                         Color.clear.frame(height: 14)
                     }
                     // Keep the underlying score view mounted, including its selected key-signature range.
@@ -333,10 +413,15 @@ struct Room: View {
                             if m.page == .history {
                                 History(m: m).padding(margin)
                             } else {
-                                VStack(spacing: tight ? 8 : 13) {
-                                    Toolbar(m: m).zIndex(1)
+                                VStack(spacing: m.readingScore ? 3 : tight ? 8 : 13) {
+                                    Toolbar(m: m, narrow: geo.size.width < 1120)
+                                        .padding(.leading, m.readingScore ? 70 : 0).zIndex(1)
                                     VStack(spacing: 0) {
-                                        if m.page == .pulse {
+                                        if m.page == .pulse && !m.practiceArmed && !m.mic.armed
+                                            && (m.mode == .ready || m.mode == .review)
+                                        {
+                                            FreePulse(m: m)
+                                        } else if m.page == .pulse {
                                             PulseMeter(m: m)
                                             TraceHeader(m: m)
                                             Trace(m: m)
@@ -348,7 +433,9 @@ struct Room: View {
                                     .background(.white)
                                     .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
                                     .whitePanel(radius: 18)
-                                    if !analysis && (m.page != .score || !m.largeScore || m.style == .roll) {
+                                    if !analysis && !m.readingScore
+                                        && (m.page != .score || !m.largeScore || m.style == .roll)
+                                    {
                                         KeyPanel(m: m)
                                             .frame(
                                                 height: m.page == .score && m.style != .roll
@@ -356,8 +443,8 @@ struct Room: View {
                                                     : cap(geo.size.height * 0.225, 146, 228))
                                     }
                                 }
-                                .padding(.top, tight ? 6 : 15).padding(.horizontal, margin)
-                                .padding(.bottom, tight ? 10 : 17)
+                                .padding(.top, m.readingScore ? 3 : tight ? 6 : 15).padding(.horizontal, margin)
+                                .padding(.bottom, m.readingScore ? 6 : tight ? 10 : 17)
                             }
                         }
                         .opacity(m.studyingHarmony ? 0 : 1)
@@ -365,7 +452,7 @@ struct Room: View {
                         .allowsHitTesting(!m.studyingHarmony)
                         .accessibilityHidden(m.studyingHarmony)
                         if m.studyingHarmony {
-                            HarmonyStudy(m: m, key: HarmonyExercise.cMajor)
+                            HarmonyClassroom(m: m)
                                 .padding(.horizontal, margin)
                                 .padding(.vertical, tight ? 10 : 18)
                                 .disabled(m.panel != nil)
