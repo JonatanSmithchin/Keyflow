@@ -34,6 +34,9 @@ private struct Settings: Codable {
     var readingRows: Int?
     var enlargeCurrentRow: Bool?
     var harmonyBookmark: String?
+    var bookSelection: String?
+    var bookNumber: Int?
+    var bookLessons: [String: String]?
 }
 @MainActor extension Studio {
     func show(_ text: String, seconds: Double = 4.0) {
@@ -91,6 +94,9 @@ private struct Settings: Codable {
                 lessonIndex = library.firstIndex(where: { $0.id == s.lesson }) ?? 0
                 if style == .original && originalURL == nil { style = .staff }
                 focus = s.threeRows == true && page == .score && style.usesScoreRows
+                bookSelection = s.bookSelection.flatMap(StudyBook.init(rawValue:)) ?? .czerny
+                if let n = s.bookNumber, Czerny599.numbers.contains(n) { bookNumber = n }
+                bookLessons = s.bookLessons ?? [:]
                 if let bookmark = s.harmonyBookmark,
                     let unit = HarmonyUnit.allCases.first(where: { $0.id == bookmark })
                 {
@@ -149,7 +155,8 @@ private struct Settings: Codable {
             preferred: preferred, channel: channel, correction: correction, transpose: transpose,
             continuous: continuous, freeFollowEnabled: freeFollowEnabled, originalRows: originalRows,
             threeRows: readingScore, readingRows: readingRows, enlargeCurrentRow: enlargeCurrentRow,
-            harmonyBookmark: harmonyUnit.id)
+            harmonyBookmark: harmonyUnit.id, bookSelection: bookSelection.rawValue, bookNumber: bookNumber,
+            bookLessons: bookLessons)
         writeJSON(prefs, at: "settings.json")
     }
     func saveAttempt(_ a: Attempt) {
@@ -312,7 +319,7 @@ private struct Settings: Codable {
             return
         }
         if e.kind == .pedal {
-            if harmonyActive { return }
+            if harmonyActive || (browsingBooks && panel == nil) { return }
             if panel == nil || panel == .device || panel == .settings { setPedal(e.value >= 64, at: e.time) }
             return
         }

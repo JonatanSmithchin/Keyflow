@@ -70,6 +70,7 @@ import SwiftUI
         m.stopReplay()
         window.contentView = nil
         checkRowDemo()
+        checkBooks()
         checkFullScreenLayout()
     }
 
@@ -138,19 +139,9 @@ import SwiftUI
         print("PASS synchronous full-screen layout, return, interrupted transitions and paused row preservation")
     }
 
-    /// Exercise the actual row buttons in the smallest five-row reading window.
-    @MainActor private static func checkRowDemo() {
-        let m = Studio()
-        m.audio.disabled = true
-        m.navigate(.score)
-        var sample = Lesson(title: "Window", caption: "", tempo: 80, targets: (36..<100).map { Target($0, 0) })
-        sample.referenceID = UUID().uuidString
-        m.imported = [sample]
-        m.choose(Lesson.library.count)
-        m.changeHands(.right)
-        m.style = .staff
-        m.measuresPerRow = 3
-        m.focus = true
+    @MainActor private static func withSmallWindow(
+        _ m: Studio, run: (_ sync: () -> Void, _ tap: (Double, Double) -> Void) -> Void
+    ) {
         let rect = NSRect(x: 0, y: 0, width: 950, height: 650)
         let window = NSWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
         window.isMovableByWindowBackground = true
@@ -186,21 +177,79 @@ import SwiftUI
             }
         }
         sync()
-        precondition(m.readingRows == 4)
-        tap(791, 27)
-        precondition(m.readingRows == 5 && m.visibleRows == 5)
-        for style in [ScoreStyle.staff, .number] {
-            m.style = style
-            sync()
-            tap(35, 218)
-            precondition(m.rowDemo?.bars == BarRun(4, 6) && m.nowBar == 4 && m.panel == nil)
-            tap(35, 546)
-            precondition(m.rowDemo?.bars == BarRun(13, 15) && m.nowBar == 13)
-            precondition(m.viewportTop(line: 4, rows: 6, visible: 5) == 0)
-            tap(35, 546)
-            precondition(m.freePlay && m.rowDemo == nil && m.nowBar == 1)
+        run(sync, tap)
+    }
+
+    @MainActor private static func checkBooks() {
+        let m = Studio()
+        m.audio.disabled = true
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        m.booksDirectory = URL(fileURLWithPath: files.currentDirectoryPath).appendingPathComponent("docs/Books")
+        m.startSession(dataAt: root, hardware: false)
+        defer {
+            m.shutdown()
+            try? files.removeItem(at: root)
         }
-        precondition(m.loopBar == nil && m.saved.isEmpty && m.readingRows == 5)
+        withSmallWindow(m) { sync, tap in
+            tap(374, 32)
+            precondition(m.browsingBooks && m.imported.isEmpty)
+            tap(883, 572)
+            precondition(m.currentExercise == 100 && m.freePlay && m.style == .original)
+            let keys = KeyMap(CGSize(width: 880, height: 76), m.visibleKeyRange)
+            for pitch in Set(m.parts.map(\.pitch)) {
+                let key = keys.rect(pitch)
+                precondition(keys.key(CGPoint(x: key.midX, y: key.maxY - 8)) == pitch)
+            }
+            tap(374, 32)
+            precondition(m.browsingBooks && m.bookNumber == 100)
+            tap(313, 218)
+            precondition(m.currentExercise == 1 && m.freePlay)
+            let row = m.lesson.systems!.first!
+            tap(374, 32)
+            tap(377, 218)
+            let second = m.lesson.systems!.first!
+            precondition(m.currentExercise == 2 && row.page == second.page && second.top > row.bottom)
+            precondition(m.imported.count == 3 && m.saved.isEmpty)
+            tap(374, 32)
+            tap(114, 282)
+            precondition(m.bookSelection == .orem)
+            tap(883, 115)
+            precondition(m.studyingHarmony && m.harmonyUnit.book == .orem && m.saved.isEmpty)
+        }
+        print("PASS native bookshelf, first and last studies, shared PDF, extended keyboard and harmony course")
+    }
+
+    /// Exercise the actual row buttons in the smallest five-row reading window.
+    @MainActor private static func checkRowDemo() {
+        let m = Studio()
+        m.audio.disabled = true
+        m.navigate(.score)
+        var sample = Lesson(title: "Window", caption: "", tempo: 80, targets: (36..<100).map { Target($0, 0) })
+        sample.referenceID = UUID().uuidString
+        m.imported = [sample]
+        m.choose(Lesson.library.count)
+        m.changeHands(.right)
+        m.style = .staff
+        m.measuresPerRow = 3
+        m.focus = true
+        withSmallWindow(m) { sync, tap in
+            precondition(m.readingRows == 4)
+            tap(791, 27)
+            precondition(m.readingRows == 5 && m.visibleRows == 5)
+            for style in [ScoreStyle.staff, .number] {
+                m.style = style
+                sync()
+                tap(35, 218)
+                precondition(m.rowDemo?.bars == BarRun(4, 6) && m.nowBar == 4 && m.panel == nil)
+                tap(35, 546)
+                precondition(m.rowDemo?.bars == BarRun(13, 15) && m.nowBar == 13)
+                precondition(m.viewportTop(line: 4, rows: 6, visible: 5) == 0)
+                tap(35, 546)
+                precondition(m.freePlay && m.rowDemo == nil && m.nowBar == 1)
+            }
+            precondition(m.loopBar == nil && m.saved.isEmpty && m.readingRows == 5)
+        }
         print("PASS five-row controls, staff and numbered score row start, switch in place and stop")
     }
 }

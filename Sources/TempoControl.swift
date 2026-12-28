@@ -66,6 +66,8 @@ struct TempoForm: View {
                         Text("折合每分钟 \(Int(rate.rounded())) 个\(unit)，示范可设为 25–240。")
                             .foregroundStyle(Ink.ochre)
                     }
+                } else if let suggested = lesson.suggestedTempo {
+                    Text("建议练习速度 · \(suggested) BPM").fontWeight(.semibold)
                 } else if lesson.isImport {
                     Text("未读到明确 BPM").fontWeight(.semibold)
                     Text("先用 76 练习，也可以按你想弹的速度点几下。").foregroundStyle(Ink.muted)
@@ -89,7 +91,7 @@ struct TempoForm: View {
             )
             .tint(Ink.brand).accessibilityLabel("示范速度")
             HStack {
-                Button(lesson.noTempo ? "恢复 76" : "参考速度 \(lesson.referenceTempo)") {
+                Button(lesson.noTempo ? "恢复 \(lesson.referenceTempo)" : "参考速度 \(lesson.referenceTempo)") {
                     proposed = lesson.referenceTempo
                 }
                 .buttonStyle(.link)

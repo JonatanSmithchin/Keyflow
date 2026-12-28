@@ -13,7 +13,7 @@ enum HarmonyInput { case midi, keyboard, pointer }
     // A late release can belong to a different device or an earlier example.
     // Only the last owner of a pitch releases its sound.
     func playHarmonyKey(_ pitch: Int, from source: HarmonyInput, velocity: Int = 85) {
-        guard harmonyActive, !harmonyReading, canStudyHarmony, (0...127).contains(pitch) else { return }
+        guard harmonyActive, !harmonyReading, canStudy, (0...127).contains(pitch) else { return }
         let sounding = locallyHeld(pitch)
         guard harmonyTouches[source, default: []].insert(pitch).inserted else { return }
         if harmonyPlayer.index != nil || harmonyPlayer.error != nil { harmonyPlayer.stop() }

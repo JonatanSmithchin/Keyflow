@@ -370,7 +370,7 @@ extension TestHarness {
             "return to free play without recording")
         m.mic = ListeningState(phase: .ready, armedAt: m.now)
         m.studyHarmony()
-        check(!m.studyingHarmony && m.mic.armed && !m.canStudyHarmony, "never take over an armed microphone")
+        check(!m.studyingHarmony && m.mic.armed && !m.canStudy, "never take over an armed microphone")
         m.mic = ListeningState()
 
         m.navigate(.score)

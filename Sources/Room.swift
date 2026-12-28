@@ -20,23 +20,29 @@ struct Header: View {
     var body: some View {
         HStack(spacing: compact ? 8 : 11) {
             Logo()
-            VStack(alignment: .leading, spacing: 0) {
-                Text("键间").font(.system(size: 18, weight: .bold))
-                Text("KEYFLOW").font(numeral(9, .bold)).tracking(1.2).foregroundStyle(Ink.muted)
+            if !compact {
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("键间").font(.system(size: 18, weight: .bold))
+                    Text("KEYFLOW").font(numeral(9, .bold)).tracking(1.2).foregroundStyle(Ink.muted)
+                }
+                Tag(text: "本机", color: Ink.green)
             }
-            if !compact { Tag(text: "本机", color: Ink.green) }
             Spacer(minLength: 3)
             HStack(spacing: compact ? 6 : 17) {
                 ForEach(Page.allCases, id: \.self) { page in
                     let icon =
                         page == .pulse
                         ? "waveform.path.ecg" : page == .score ? "music.note.list" : "clock.arrow.circlepath"
-                    tab(page.rawValue, icon, active: !m.studyingHarmony && m.page == page) { m.navigate(page) }
+                    tab(page.rawValue, icon, active: !m.inStudy && m.page == page) { m.navigate(page) }
                     if page == .score {
+                        tab("图书", "books.vertical", active: m.browsingBooks) { m.browseBooks() }
+                            .disabled(!m.canStudy)
+                            .opacity(m.canStudy ? 1 : 0.55)
+                            .help(m.canStudy ? "车尔尼 599 与和声教材" : "先结束当前练习或麦克风监听")
                         tab("和弦学习", "pianokeys", active: m.studyingHarmony) { m.studyHarmony() }
-                            .disabled(!m.canStudyHarmony)
-                            .opacity(m.canStudyHarmony ? 1 : 0.55)
-                            .help(m.canStudyHarmony ? "从 C 大调开始听和试弹" : "先结束当前练习或麦克风监听")
+                            .disabled(!m.canStudy)
+                            .opacity(m.canStudy ? 1 : 0.55)
+                            .help(m.canStudy ? "从 C 大调开始听和试弹" : "先结束当前练习或麦克风监听")
                     }
                 }
             }
@@ -44,8 +50,8 @@ struct Header: View {
             HStack(spacing: 7) {
                 if m.connected == nil && !m.mic.armed {
                     Action("麦克风", "mic", 3, small: true) { m.open(.microphone) }
-                        .disabled(m.studyingHarmony)
-                        .help(m.studyingHarmony ? "麦克风仅用于单音练习" : "没带数据线？用麦克风练单音")
+                        .disabled(m.inStudy)
+                        .help(m.inStudy ? "麦克风仅用于单音练习" : "没带数据线？用麦克风练单音")
                         .accessibilityLabel("麦克风单音练习")
                 }
                 Button {
@@ -91,6 +97,30 @@ struct Header: View {
 struct Toolbar: View {
     @ObservedObject var m: Studio
     var narrow = false
+
+    private var scoreTitle: String {
+        if narrow, let n = m.currentExercise, m.lesson.title == Czerny599.title(n) {
+            return "车尔尼 599 · \(n)"
+        }
+        return m.lesson.title
+    }
+
+    @ViewBuilder private func neighbour(_ n: Int, next: Bool) -> some View {
+        let destination = n + (next ? 1 : -1)
+        let title = next ? "下一首" : "上一首"
+        let enabled = Czerny599.numbers.contains(destination) && m.panel == nil
+        Button {
+            m.practiceExercise(destination)
+        } label: {
+            Image(systemName: next ? "chevron.right" : "chevron.left")
+                .font(.system(size: 13, weight: .semibold)).foregroundStyle(Ink.brand)
+                .frame(width: 29, height: 30)
+                .background(.white, in: RoundedRectangle(cornerRadius: 8))
+        }
+        .buttonStyle(Pressed())
+        .accessibilityLabel(title).help(title)
+        .disabled(!enabled).opacity(enabled ? 1 : 0.35)
+    }
     var body: some View {
         HStack(spacing: m.readingScore ? 7 : 10) {
             if m.playing {
@@ -120,14 +150,29 @@ struct Toolbar: View {
                         m.open(.lessons)
                     } label: {
                         HStack(spacing: 10) {
-                            Text(m.lesson.title).font(.system(size: m.readingScore ? 19 : 24, weight: .bold))
+                            Text(scoreTitle).font(.system(size: m.readingScore ? 19 : 24, weight: .bold))
                                 .lineLimit(1)
+                                .minimumScaleFactor(m.currentExercise == nil ? 1 : 0.8)
                                 .truncationMode(.middle)
                             Image(systemName: "chevron.down").font(.system(size: 13, weight: .bold))
                                 .foregroundStyle(Ink.muted)
                         }
                     }
                     .buttonStyle(Pressed()).help("选择练习")
+                    .accessibilityLabel(m.lesson.title)
+                    .contextMenu {
+                        if let n = m.currentExercise, m.canStudy, !m.practiceArmed {
+                            Button("查看原书第 \(Czerny599.page(n)) 页") { m.readExercise(n) }
+                            Button("上一首") { m.practiceExercise(n - 1) }.disabled(n == 1)
+                            Button("下一首") { m.practiceExercise(n + 1) }.disabled(n == 100)
+                        }
+                    }
+                    if !narrow, let n = m.currentExercise, m.canStudy, !m.practiceArmed {
+                        HStack(spacing: 4) {
+                            neighbour(n, next: false)
+                            neighbour(n, next: true)
+                        }
+                    }
                     if m.mic.armed {
                         Tag(text: m.hands.rawValue + " · 单音", color: Ink.green)
                     } else {
@@ -397,13 +442,13 @@ struct Room: View {
             let tight = geo.size.height < 778 || m.readingScore
             let analysis = m.page == .score && m.style == .tonality
             let margin: CGFloat =
-                m.readingScore && !m.studyingHarmony
+                m.readingScore && !m.inStudy
                 ? 12 : geo.size.width > 1330 ? 50 : geo.size.width >= 1070 ? 32 : 21
             ZStack {
                 Ink.bg
                 VStack(spacing: 0) {
-                    if !m.focus || m.studyingHarmony {
-                        Header(m: m, compact: geo.size.width < 1100)
+                    if !m.focus || m.inStudy {
+                        Header(m: m, compact: geo.size.width < 1140)
                     } else if !m.readingScore {
                         Color.clear.frame(height: 14)
                     }
@@ -447,11 +492,16 @@ struct Room: View {
                                 .padding(.bottom, m.readingScore ? 6 : tight ? 10 : 17)
                             }
                         }
-                        .opacity(m.studyingHarmony ? 0 : 1)
-                        .disabled(m.studyingHarmony)
-                        .allowsHitTesting(!m.studyingHarmony)
-                        .accessibilityHidden(m.studyingHarmony)
-                        if m.studyingHarmony {
+                        .opacity(m.inStudy ? 0 : 1)
+                        .disabled(m.inStudy)
+                        .allowsHitTesting(!m.inStudy)
+                        .accessibilityHidden(m.inStudy)
+                        if m.browsingBooks {
+                            Bookshelf(m: m)
+                                .padding(.horizontal, margin)
+                                .padding(.vertical, tight ? 10 : 18)
+                                .disabled(m.panel != nil)
+                        } else if m.studyingHarmony {
                             HarmonyClassroom(m: m)
                                 .padding(.horizontal, margin)
                                 .padding(.vertical, tight ? 10 : 18)

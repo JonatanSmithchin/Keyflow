@@ -33,6 +33,12 @@ cp LICENSE "$APP/Contents/Resources/LICENSE"
 cp docs/Guide.md "$APP/Contents/Resources/练习指南.md"
 mkdir -p "$APP/Contents/Resources/HarmonyBooks"
 cp docs/HarmonyBooks/{Orem-1916.pdf,Tchaikovsky-1900.pdf,README.md} "$APP/Contents/Resources/HarmonyBooks/"
+mkdir -p "$APP/Contents/Resources/Books/Czerny599"
+cp docs/Books/{Czerny-599-1893.pdf,README.md} "$APP/Contents/Resources/Books/"
+for number in {1..100}; do
+    printf -v score '%03d.json' "$number"
+    cp "docs/Books/Czerny599/$score" "$APP/Contents/Resources/Books/Czerny599/"
+done
 cp mac/AppIcon.icns "$APP/Contents/Resources/"
 cp tests/Fixtures/duet.pdf "$APP/Contents/Resources/五指阶梯.pdf"
 opt=(-O)

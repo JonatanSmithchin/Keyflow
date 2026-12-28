@@ -17,6 +17,7 @@ import SwiftUI
         setupMenu()
         studio.startSession()
         if args.contains("--harmony") { studio.studyHarmony() }
+        if args.contains("--books") { studio.browseBooks() }
         let readingCount =
             args.firstIndex(of: "--reading-rows")
             .flatMap { i in
@@ -55,7 +56,7 @@ import SwiftUI
         let window = practiceWindow.window
         guard e.window === window else { return e }
         if e.type == .scrollWheel && studio.page == .score && studio.style.usesScoreRows && studio.panel == nil
-            && !studio.studyingHarmony
+            && !studio.inStudy
         {
             if !e.momentumPhase.isEmpty { return nil }
             if e.timestamp - wheelTime > 0.23 { wheelDelta = 0 }
@@ -106,8 +107,10 @@ import SwiftUI
                 studio.panel = nil
             } else if studio.harmonyReading {
                 studio.harmonyReading = false
-            } else if studio.studyingHarmony {
-                studio.leaveHarmony()
+            } else if studio.bookPage != nil {
+                studio.bookPage = nil
+            } else if studio.inStudy {
+                studio.leaveStudy()
             } else if studio.mic.armed {
                 studio.endListening()
             } else if studio.playing {
@@ -121,7 +124,7 @@ import SwiftUI
             }
             return nil
         }
-        if studio.harmonyReading { return e }
+        if studio.harmonyReading || studio.browsingBooks { return e }
         if studio.harmonyActive {
             if e.keyCode == 49 {
                 if !e.isARepeat { studio.harmonyPlayer.togglePause() }
@@ -257,7 +260,7 @@ import SwiftUI
             preview.contentView = host
             host.frame = box
             host.layoutSubtreeIfNeeded()
-            if CommandLine.arguments.contains("--harmony") {
+            if CommandLine.arguments.contains("--harmony") || CommandLine.arguments.contains("--books") {
                 RunLoop.current.run(until: Date().addingTimeInterval(0.12))
                 host.layoutSubtreeIfNeeded()
             }
@@ -275,6 +278,46 @@ import SwiftUI
         // Optional local PDF for visual acceptance checks. No library
         // writes, microphone permission or hardware playback in this mode.
         let args = CommandLine.arguments
+        if args.contains("--books") {
+            let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            studio.startSession(dataAt: root, hardware: false)
+            defer {
+                studio.folder = nil
+                try? FileManager.default.removeItem(at: root)
+            }
+            studio.browseBooks()
+            shot("books", 1290, 777)
+            shot("booksSmall", 950, 650)
+            studio.bookSelection = .orem
+            shot("chapters", 950, 650)
+            studio.bookSelection = .czerny
+            studio.bookPage = Czerny599.page(1)
+            shot("czernyReader", 950, 650)
+            studio.bookPage = nil
+            for n in [1, 2, 17, 35, 36, 59, 84, 100] {
+                studio.practiceExercise(n)
+                guard Czerny599.number(studio.lesson.id) == n else { continue }
+                studio.focus = false
+                studio.style = .original
+                shot("czerny\(n)", 1290, 777)
+                if n == 59 {
+                    studio.focus = true
+                    studio.selectReadingRows(5)
+                    shot("czernyReading", 950, 650)
+                    studio.focus = false
+                }
+                if n == 100 {
+                    studio.style = .roll
+                    shot("czernyRoll", 950, 650)
+                    studio.panel = .lessons
+                    shot("czernyLibrary", 950, 650)
+                    studio.panel = nil
+                }
+                studio.style = .staff
+                shot("staff\(n)", 950, 650)
+            }
+            return
+        }
         if let i = args.firstIndex(of: "--source-score"), i + 1 < args.count {
             let file = URL(fileURLWithPath: args[i + 1])
             guard let count = try? Recognition.inspect(file), count > 0, count <= 40,

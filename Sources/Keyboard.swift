@@ -10,8 +10,10 @@ struct KeyMap {
     let blacks: [Int]
     let width: Double
     init(_ size: CGSize, _ full: Bool) {
+        self.init(size, full ? 36...96 : 48...77)
+    }
+    init(_ size: CGSize, _ range: ClosedRange<Int>) {
         self.size = size
-        let range = full ? 36...96 : 48...77
         whites = range.filter { !isBlack($0) }
         blacks = range.filter { isBlack($0) }
         width = size.width / Double(whites.count)
@@ -33,7 +35,7 @@ struct Keyboard: View {
     @State private var mouse: Int?
     var body: some View {
         GeometryReader { geo in
-            let keys = KeyMap(geo.size, m.fullKeys)
+            let keys = KeyMap(geo.size, m.visibleKeyRange)
             let active = m.visibleKeys
             let following = m.page == .score && (m.practiceArmed || m.live || m.mic.armed)
             let next = Set(following ? m.needed.map(\.pitch) : [])
@@ -85,9 +87,9 @@ struct Keyboard: View {
                     }
                     if (!black && p % 12 == 0) || (want || down) {
                         let y = black ? r.midY - 5 : r.maxY - min(r.height * 0.328, 40)
-                        if r.width > 24 {
+                        if r.width > 16 {
                             ctx.label(
-                                pitchName(p), x: x, y: y, size: 12,
+                                pitchName(p), x: x, y: y, size: min(12, r.width * 0.49),
                                 color: down ? .white : want || p == 60 || p == 48 ? accent : Ink.muted, weight: .bold)
                         }
                     }
@@ -120,6 +122,7 @@ struct Keyboard: View {
 }
 struct KeyPanel: View {
     @ObservedObject var m: Studio
+    @State private var showingRange = false
     var body: some View {
         let keys = m.visibleKeys
         VStack(spacing: 0) {
@@ -150,6 +153,23 @@ struct KeyPanel: View {
                     .padding(.leading, 8)
                 }
                 Spacer()
+                if m.fullKeys && m.fullKeyRange != 36...96 {
+                    Button {
+                        showingRange.toggle()
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("扩展音域")
+                            Image(systemName: "info.circle")
+                        }
+                        .font(.system(size: 11, weight: .semibold)).foregroundStyle(Ink.brand)
+                        .padding(.horizontal, 8).padding(.vertical, 4)
+                        .background(Ink.soft, in: RoundedRectangle(cornerRadius: 6))
+                    }
+                    .buttonStyle(Pressed()).help("查看超出默认 61 键的音和小节")
+                    .popover(isPresented: $showingRange, arrowEdge: .top) {
+                        ExtendedNotes(bars: m.extendedBars)
+                    }
+                }
                 if m.connected != nil {
                     if let v = m.lastVelocity {
                         Text("力度 \(v)").font(numeral(12, .semibold)).foregroundStyle(Ink.muted)
@@ -163,7 +183,7 @@ struct KeyPanel: View {
                 } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "arrow.left.and.right")
-                        Text(m.fullKeys ? "放大中音区" : "显示全部 61 键")
+                        Text(m.fullKeys ? "放大中音区" : m.fullKeyRange == 36...96 ? "显示全部 61 键" : "显示扩展音域")
                     }
                     .font(.system(size: 12, weight: .medium)).foregroundStyle(Ink.muted).padding(6)
                 }
@@ -175,5 +195,32 @@ struct KeyPanel: View {
                 .padding(.horizontal, 9).padding(.bottom, 9)
         }
         .whitePanel()
+    }
+}
+
+private struct ExtendedNotes: View {
+    let bars: [(bar: Int, notes: String)]
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("超出 61 键的音").font(.headline)
+            Text("全曲有 \(bars.count) 个小节超出 C2–C7。可以点屏幕琴键补上，或使用覆盖这些音的 MIDI 琴键。")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Divider()
+            ScrollView {
+                LazyVStack(spacing: 8) {
+                    ForEach(bars, id: \.bar) { item in
+                        HStack(alignment: .firstTextBaseline) {
+                            Text("第 \(item.bar) 小节").foregroundStyle(.secondary)
+                                .frame(minWidth: 70, alignment: .leading)
+                            Text(item.notes).fontWeight(.medium)
+                            Spacer(minLength: 0)
+                        }
+                        .font(.callout)
+                    }
+                }
+            }
+            .frame(maxHeight: 190).fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(16).frame(width: 305)
     }
 }

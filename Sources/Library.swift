@@ -6,12 +6,20 @@ import UniformTypeIdentifiers
 /// File names used on disk are made from the ID, never from a score title.
 @MainActor extension Studio {
     func sourceURL(_ l: Lesson) -> URL? {
+        if Czerny599.number(l.id) != nil, l.originalName == Czerny599.filename {
+            return booksDirectory?.appendingPathComponent(Czerny599.filename)
+        }
+        return localSourceURL(l)
+    }
+    /// Only a private copy under Sources may be created or moved to Trash.
+    private func localSourceURL(_ l: Lesson) -> URL? {
+        guard Czerny599.number(l.id) == nil else { return nil }
         guard let id = l.referenceID, UUID(uuidString: id) != nil, let name = l.originalName else { return nil }
         let ext = (name as NSString).pathExtension.lowercased()
         guard (Recognition.digital.union(Recognition.imageTypes).union(["pdf"])).contains(ext) else { return nil }
         return folder?.appendingPathComponent("Sources/\(id).\(ext)")
     }
-    func storeScore(_ proposed: Lesson, source: URL?) throws {
+    func storeScore(_ proposed: Lesson, source: URL?, keepPracticeView: Bool = false) throws {
         var l = proposed
         let title = l.title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let id = l.referenceID, UUID(uuidString: id) != nil, !title.isEmpty else {
@@ -30,7 +38,7 @@ import UniformTypeIdentifiers
             {
                 l.originalName = source.lastPathComponent
             }
-            guard let target = sourceURL(l) else { throw ScoreFailure("原文件格式无法保存。") }
+            guard let target = localSourceURL(l) else { throw ScoreFailure("原文件格式无法保存。") }
             if !FileManager.default.fileExists(atPath: target.path) {
                 let bytes = try Data(contentsOf: source, options: .mappedIfSafe)
                 try bytes.write(to: target, options: [.atomic])
@@ -70,13 +78,17 @@ import UniformTypeIdentifiers
             return
         }
         page = .score
-        focus = false
         let index = library.firstIndex(where: { $0.id == l.id })!
-        hands = l.validHands.first ?? .both
+        if !keepPracticeView {
+            focus = false
+            hands = l.validHands.first ?? .both
+        }
         choose(index)
-        style = originalURL == nil ? .staff : .original
-        let dense = l.parts.count / max(1, l.bars) > 11
-        if dense && measuresPerRow > 3 { measuresPerRow = 3 }
+        if !keepPracticeView {
+            style = originalURL == nil ? .staff : .original
+            let dense = l.parts.count / max(1, l.bars) > 11
+            if dense && measuresPerRow > 3 { measuresPerRow = 3 }
+        }
         persist()
     }
     /// A playback preference must not reset the selected hand, range,
@@ -105,7 +117,7 @@ import UniformTypeIdentifiers
             show("无法把电子谱移到废纸篓。")
             return
         }
-        if let original = sourceURL(l), fm.fileExists(atPath: original.path) {
+        if let original = localSourceURL(l), fm.fileExists(atPath: original.path) {
             do { try fm.trashItem(at: original, resultingItemURL: nil) } catch { show("原文件的本机副本仍在曲库目录。") }
         }
         if intake.phase == .edit && intake.draft.id == id { intake.clear(self) }

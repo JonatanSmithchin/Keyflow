@@ -33,13 +33,22 @@ import Foundation
         }
         _ = MIDIObjectSetIntegerProperty(src, kMIDIPropertyPrivate, 1)
         RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.25))
-        scanner.attach(MIDIEndpoint(src))
+        let source = MIDIEndpoint(src)
+        // A setup notification can rescan sources between two sends. Private
+        // endpoints can disappear from public enumeration even for the owner.
+        // Keep this test connected only to the endpoint it created.
+        scanner.preferred = source.id
+        scanner.onState = { [weak scanner] available, active, error in
+            if active == nil, error == nil, !available.contains(where: { $0.ref == source.ref }) {
+                scanner?.attach(source)
+            }
+        }
+        scanner.scan()
         guard scanner.live?.ref == src else {
             print(
                 "Private endpoint invisible. ref \(src), id \(MIDIEndpoint(src).id), count \(scanner.sources.count)")
             exit(2)
         }
-        let source = MIDIEndpoint(src)
         let bench = Studio()
         bench.audio.disabled = true
         bench.open(.device)
@@ -142,18 +151,23 @@ import Foundation
         precondition(midi.range(of: Data([0xb5, 64, 127])) != nil && midi.range(of: Data([0xb5, 64, 0])) != nil)
 
         // Leave the lesson between the attack and the release from the same private endpoint.
-        func send(_ packet: [UInt32]) {
+        func send(_ packet: [UInt32], line: UInt = #line) {
+            precondition(
+                scanner.live?.ref == src, "port disconnected before line \(line), \(scanner.sources.count) visible")
             let expected = events.count + packet.count
             var batch = MIDIEventList()
             let head = MIDIEventListInit(&batch, ._1_0)
             _ = MIDIEventListAdd(
                 &batch, MemoryLayout<MIDIEventList>.size, head, mach_absolute_time(), packet.count, packet)
+            precondition(KeyMessage.messages(&batch).count == packet.count)
             precondition(MIDIReceivedEventList(src, &batch) == noErr)
             let limit = Date(timeIntervalSinceNow: 1.5)
             while events.count < expected && Date() < limit {
                 RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.025))
             }
-            precondition(events.count == expected)
+            precondition(
+                events.count == expected,
+                "line \(line) received \(events.count) of \(expected), connected \(scanner.live?.ref == src)")
         }
         send(pairs)
         precondition(model.freeKeys == [48, 60] && model.pedalDown && !model.live && !model.practiceArmed)
@@ -171,15 +185,39 @@ import Foundation
         precondition(!model.live && model.testKeys.isEmpty && !model.pedalDown && model.held.isEmpty)
         precondition(model.saved.map(\.id) == [recorded.id] && model.hits.map(\.id) == recorded.hits.map(\.id))
         print("PASS private MIDI chord audition, late releases and pedal leave the take untouched")
+        model.booksDirectory = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            .appendingPathComponent("docs/Books")
+        model.browseBooks()
+        let firstKeys = [MIDI1UPNoteOn(0, 5, 60, 80), MIDI1UPNoteOn(0, 5, 72, 90)]
+        let releases = [MIDI1UPNoteOff(0, 5, 60, 0), MIDI1UPNoteOff(0, 5, 72, 0)]
+        send(firstKeys)
+        send(releases)
+        precondition(model.browsingBooks && !model.live && model.freeKeys.isEmpty)
+        model.practiceExercise(1)
+        send(firstKeys)
+        send(releases)
+        precondition(model.freeStepIndex == 0 && model.freePlay && model.saved.count == 1)
+        model.armPractice()
+        send(firstKeys)
+        send(releases)
+        precondition(model.live && model.cursor == 1 && model.held.isEmpty)
+        precondition(model.matchedPairs.count == 1 && model.matchedPairs.first?.milliseconds == 0)
+        model.finish()
+        precondition(model.saved.count == 2 && model.saved.first?.scoreID == Czerny599.id(1))
+        print("PASS private CoreMIDI events from Books through free play to two-hand Czerny practice")
         model.shutdown()
         let reopened = Studio()
         reopened.audio.disabled = true
+        reopened.booksDirectory = model.booksDirectory
         reopened.startSession(dataAt: folder, hardware: false)
-        precondition(reopened.saved.first?.hits.count == 2)
-        reopened.restore(reopened.saved[0])
+        precondition(reopened.saved.count == 2 && reopened.saved.allSatisfy { $0.hits.count == 2 })
+        reopened.restore(reopened.saved.first { $0.scoreID == Czerny599.id(1) }!)
+        precondition(reopened.currentExercise == 1 && reopened.originalURL != nil && reopened.matchedPairs.count == 1)
+        reopened.restore(reopened.saved.first { $0.id == recorded.id }!)
         precondition(reopened.cursor == 1 && reopened.matchedPairs.count == 1)
         reopened.shutdown()
         print("PASS private source → actual two-hand tracker → local storage → MIDI export → reopen")
+        scanner.onState = nil
         MIDIEndpointDispose(src)
         src = 0
         RunLoop.current.run(until: Date(timeIntervalSinceNow: 0.45))

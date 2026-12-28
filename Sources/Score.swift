@@ -4,7 +4,8 @@ struct FallingRoll: View {
     @ObservedObject var m: Studio
     var body: some View {
         Canvas { ctx, size in
-            let keys = KeyMap(.init(width: size.width - 28, height: 120), m.fullKeys)
+            let range = m.visibleKeyRange
+            let keys = KeyMap(.init(width: size.width - 28, height: 120), range)
             let h = Double(size.height)
             let w = Double(size.width)
             ctx.box(.init(origin: .zero, size: size), Ink.surface)
@@ -18,8 +19,8 @@ struct FallingRoll: View {
                 let y = h - 8 - u * Double(i)
                 ctx.line(14, y, w - 14, y, .white.opacity(0.10), 1, dash: [4, 5])
             }
-            let low = m.fullKeys ? 36 : 48
-            let high = m.fullKeys ? 96 : 77
+            let low = range.lowerBound
+            let high = range.upperBound
             let notes = m.rollWindow(at: position)
             let playingHand = m.hands
             var lower = Set<String>()

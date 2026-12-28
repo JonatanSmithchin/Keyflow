@@ -9,7 +9,7 @@ struct HarmonyButton: View {
         Action("试试和弦", "pianokeys", 3, small: true) {
             m.openHarmony(HarmonyContext(range: range, analysis: analysis))
         }
-        .disabled(!m.canStudyHarmony)
+        .disabled(!m.canStudy)
         .help("用大调三和弦比较共同音、和弦进行与转位")
     }
 }

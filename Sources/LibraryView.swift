@@ -57,7 +57,13 @@ struct LibraryView: View {
                                 if let credit = l.mutopia {
                                     Link("Mutopia 来源与许可 · \(credit.compactLicense)", destination: credit.page)
                                 }
-                                if let file = m.sourceURL(l), FileManager.default.fileExists(atPath: file.path) {
+                                if let n = Czerny599.number(l.id) {
+                                    Button("查看原书第 \(Czerny599.page(n)) 页") {
+                                        m.readExercise(n)
+                                    }
+                                    .disabled(!m.canStudy)
+                                } else if let file = m.sourceURL(l), FileManager.default.fileExists(atPath: file.path)
+                                {
                                     if !Recognition.digital.contains(file.pathExtension.lowercased()) {
                                         Button("从原谱重新识别（另存副本）") {
                                             m.intake.requestEdit(l, m, rescan: true)
@@ -82,6 +88,11 @@ struct LibraryView: View {
         .frame(maxHeight: min(395, Double(max(1, list.count)) * 75))
         HStack {
             Action("导入乐谱", "square.and.arrow.down", 3) { m.panel = .importing }
+            Action("图书", "books.vertical", 3) {
+                m.panel = nil
+                m.browseBooks()
+            }
+            .disabled(!m.canStudy)
             if m.intake.canBrowseMutopia {
                 Action("Mutopia", "globe", 3) {
                     m.intake.browseMutopia()
@@ -90,7 +101,7 @@ struct LibraryView: View {
                 .help("在线搜索 Mutopia 曲谱")
             }
             Spacer()
-            Text("\(m.imported.count) 份导入 · \(Lesson.library.count) 首内置练习").font(.system(size: 12))
+            Text("\(m.imported.count) 份本机乐谱 · \(Lesson.library.count) 首内置练习").font(.system(size: 12))
                 .foregroundStyle(Ink.muted)
         }
         .alert(
@@ -100,7 +111,11 @@ struct LibraryView: View {
             Button("取消", role: .cancel) {}
             Button("移到废纸篓", role: .destructive) { m.removeScore(l) }
         } message: { l in
-            Text("将《\(l.title)》的电子谱和曲库内的副本移到废纸篓。外部原文件和已有练习记录都会保留。")
+            if Czerny599.number(l.id) != nil {
+                Text("将《\(l.title)》的本机副本和改谱移到废纸篓。图书原谱和练习记录都会保留。")
+            } else {
+                Text("将《\(l.title)》的电子谱和曲库内的副本移到废纸篓。外部原文件和已有练习记录都会保留。")
+            }
         }
     }
 }

@@ -172,7 +172,7 @@ enum ScoreStyle: String, CaseIterable, Codable {
     @Published private(set) var freeMIDIKeys = Set<Int>()
     var freeKeys: Set<Int> { freeLocalKeys.union(freeMIDIKeys) }
     var freePlay: Bool {
-        page != .history && panel == nil && !studyingHarmony && !live && !playing && !practiceArmed && !mic.armed
+        page != .history && panel == nil && !inStudy && !live && !playing && !practiceArmed && !mic.armed
     }
     @Published var freeFollowEnabled = true {
         didSet { if !freeFollowEnabled { resetFreePosition() } }
@@ -247,26 +247,53 @@ enum ScoreStyle: String, CaseIterable, Codable {
     let harmonyPlayer = HarmonyPlayer()
     private(set) var harmonyContext: HarmonyContext?
     // Keep the underlying practice page, cursor, take and saved preferences intact.
-    @Published private(set) var studyingHarmony = false
+    private enum Study { case harmony, books }
+    @Published private var study: Study?
+    var studyingHarmony: Bool { study == .harmony }
+    var browsingBooks: Bool { study == .books }
+    var inStudy: Bool { study != nil }
+    var booksDirectory = Bundle.main.resourceURL?.appendingPathComponent("Books")
+    @Published var bookSelection = StudyBook.czerny
+    @Published var bookNumber = 1
+    @Published var bookPage: Int?
+    @Published var bookProblem: String?
+    var bookLessons: [String: String] = [:]
     @Published var harmonyReading = false
-    @Published var harmonyUnit = HarmonyUnit.first
+    @Published var harmonyUnit = HarmonyUnit.first {
+        didSet {
+            bookLessons[harmonyUnit.book.rawValue] = harmonyUnit.id
+            if studyingHarmony { bookSelection = .volume(harmonyUnit.book) }
+        }
+    }
     @Published var harmonyHardFirst = false
     @Published var harmonyReview = false
     private var returnToReport = false
     var harmonyActive: Bool { panel == .harmony || (studyingHarmony && panel == nil) }
-    var canStudyHarmony: Bool { !live && !mic.enabled && !mic.armed && !closing }
+    var canStudy: Bool { !live && !mic.enabled && !mic.armed && !closing }
 
-    func studyHarmony() {
-        guard canStudyHarmony, !studyingHarmony, panel == nil else { return }
+    func studyHarmony() { enterStudy(.harmony) }
+    func browseBooks() { enterStudy(.books) }
+
+    private func enterStudy(_ destination: Study) {
+        guard canStudy, study != destination, panel == nil else { return }
         if playing { stopReplay() }
-        returnToReport = panel == .report
-        if returnToReport { panel = nil }
+        if !inStudy {
+            returnToReport = panel == .report
+            if returnToReport { panel = nil }
+        }
         guard panel == nil else { return }
+        if studyingHarmony {
+            clearHarmonyInput()
+            harmonyReading = false
+            harmonyReview = false
+        }
         cancelPractice()
         clearFreeKeys()
         audio.silence()
         pedalDown = false
-        studyingHarmony = true
+        bookProblem = nil
+        bookPage = nil
+        study = destination
     }
 
     func selectHarmonyLesson(_ unit: HarmonyUnit, read: Bool = false) {
@@ -283,16 +310,23 @@ enum ScoreStyle: String, CaseIterable, Codable {
 
     func leaveHarmony() {
         guard studyingHarmony else { return }
-        clearHarmonyInput()
+        leaveStudy()
+    }
+
+    func leaveStudy() {
+        guard inStudy else { return }
+        if studyingHarmony { clearHarmonyInput() }
         harmonyReading = false
         harmonyReview = false
-        studyingHarmony = false
+        bookPage = nil
+        bookProblem = nil
+        study = nil
         if returnToReport && mode == .review { panel = .report }
         returnToReport = false
     }
 
     func openHarmony(_ context: HarmonyContext) {
-        guard canStudyHarmony, !studyingHarmony else { return }
+        guard canStudy, !inStudy else { return }
         harmonyContext = context
         open(.harmony)
         audio.silence()
@@ -532,7 +566,7 @@ enum ScoreStyle: String, CaseIterable, Codable {
         return cap(manualTop ?? automatic, 0, max(0, rows - visible))
     }
     func turnRows(_ delta: Int) {
-        guard page == .score, style.usesScoreRows, panel == nil, !studyingHarmony else { return }
+        guard page == .score, style.usesScoreRows, panel == nil, !inStudy else { return }
         let rows = scoreRowCount
         let top = viewportTop(line: scoreRow(bar: nowBar), rows: rows, visible: visibleRows)
         let desired = cap(top + delta, 0, max(0, rows - visibleRows))
@@ -587,7 +621,7 @@ enum ScoreStyle: String, CaseIterable, Codable {
     private(set) var rowDemo: (bars: BarRun, top: Int)?
     var highlightedBars: BarRun? { rowDemo?.bars ?? loopBar.map { BarRun($0, endBar) } }
     var canDemoRow: Bool {
-        page == .score && style.usesScoreRows && !studyingHarmony && !live && !practiceArmed
+        page == .score && style.usesScoreRows && !inStudy && !live && !practiceArmed
             && !mic.armed && (!playing || rowDemo != nil)
     }
     @Published var saved = [Attempt]()
@@ -649,6 +683,18 @@ enum ScoreStyle: String, CaseIterable, Codable {
     }
     private var handMemo: [Int: Hand] = [:]
     private var availableHands: [Hand] = []
+    private var scoreKeyRange = 36...96
+    private var extraKeyBars: [Int: Set<String>] = [:]
+    var extendedBars: [(bar: Int, notes: String)] {
+        _ = parts
+        return extraKeyBars.keys.sorted().map { ($0, extraKeyBars[$0]!.sorted().joined(separator: "、")) }
+    }
+    var fullKeyRange: ClosedRange<Int> {
+        guard page == .score else { return 36...96 }
+        _ = parts
+        return scoreKeyRange
+    }
+    var visibleKeyRange: ClosedRange<Int> { fullKeys ? fullKeyRange : 48...77 }
     var parts: [StaffNote] {
         let key = lesson.id
         if partKey != key {
@@ -660,7 +706,28 @@ enum ScoreStyle: String, CaseIterable, Codable {
             let meter = lesson.meter
             printed = Dictionary(grouping: partMemo, by: { Int($0.beat) / meter })
             silences = Dictionary(grouping: lesson.restMarks, by: { Int($0.beat) / meter })
-            for n in partMemo { handMemo[n.pitch] = n.hand }
+            // Keep the keyboard and falling roll stationary for the entire piece.
+            // Extend the display for notes outside the 61 keys without changing
+            // any pitch in the score, the player's MIDI input or their take.
+            var low = 36
+            var high = 96
+            extraKeyBars.removeAll()
+            func include(_ key: StaffNote, at note: StaffNote) {
+                guard !(36...96).contains(key.pitch) else { return }
+                low = min(low, key.pitch)
+                high = max(high, key.pitch)
+                let bar = Int(note.beat) / meter + 1
+                extraKeyBars[bar, default: []].insert(note.hand.rawValue + " " + key.printedName)
+            }
+            for n in partMemo {
+                handMemo[n.pitch] = n.hand
+                include(n, at: n)
+                for grace in n.graces { include(grace.note, at: n) }
+            }
+            // Use white keys at both edges, including scores wider than a piano.
+            let first = low < 21 ? low - (isBlack(low) ? 1 : 0) : low < 24 ? 21 : low < 36 ? 24 : 36
+            let last = high > 108 ? high + (isBlack(high) ? 1 : 0) : high > 96 ? 108 : 96
+            scoreKeyRange = first...last
             availableHands = lesson.validHands
         }
         return partMemo
@@ -922,7 +989,7 @@ enum ScoreStyle: String, CaseIterable, Codable {
         progress = 0
     }
     func reset(_ showExample: Bool = false) {
-        leaveHarmony()
+        leaveStudy()
         halt()
         resetFreePosition()
         selectedID = nil
@@ -945,7 +1012,7 @@ enum ScoreStyle: String, CaseIterable, Codable {
         if page == .score { follower.positions = steps[targetStart..<targetEnd].map { lesson.musicalBeat($0.beat) } }
     }
     func navigate(_ newPage: Page) {
-        leaveHarmony()
+        leaveStudy()
         if page == newPage { return }
         endListening()
         if live { finish(report: false) }
@@ -962,6 +1029,7 @@ enum ScoreStyle: String, CaseIterable, Codable {
         if live { finish(report: false) }
         guard library.indices.contains(index) else { return }
         lessonIndex = index
+        if let n = Czerny599.number(lesson.id) { bookNumber = n }
         if style == .original && originalURL == nil { style = .staff }
         tempo = practiceSpeeds[lesson.id] ?? lesson.tempo
         if !allowedHands.contains(hands) { hands = allowedHands.first ?? .both }
@@ -991,7 +1059,7 @@ enum ScoreStyle: String, CaseIterable, Codable {
         clock = t
     }
     func armPractice() {
-        guard !closing, !live, !practiceArmed, !mic.enabled, !studyingHarmony, page != .history,
+        guard !closing, !live, !practiceArmed, !mic.enabled, !inStudy, page != .history,
             panel == nil || panel == .report, page != .score || isScoreAvailable
         else { return }
         if playing { stopReplay() }
@@ -1018,7 +1086,7 @@ enum ScoreStyle: String, CaseIterable, Codable {
     func keyDown(
         _ p: Int, at hostTime: Double? = nil, velocity: Int? = nil, channel: Int? = nil, acoustic: Bool = false
     ) {
-        guard acoustic == mic.armed, !studyingHarmony else { return }
+        guard acoustic == mic.armed, !inStudy else { return }
         guard !closing, panel == nil, page != .history, !held.contains(p) else { return }
         if playing {
             reportAfterReplay = false
@@ -1183,6 +1251,7 @@ enum ScoreStyle: String, CaseIterable, Codable {
         page = a.lesson == nil || missing ? .pulse : .score
         if let i = a.lesson, !missing {
             lessonIndex = location ?? (library.indices.contains(i) ? i : 0)
+            if let n = currentExercise { bookNumber = n }
             tempo = practiceSpeeds[lesson.id] ?? lesson.tempo
             hands = allowedHands.contains(a.hands) ? a.hands : allowedHands.first ?? .both
             restoreRange(hands == a.hands ? a.bar : nil, through: a.through)
@@ -1210,7 +1279,7 @@ enum ScoreStyle: String, CaseIterable, Codable {
         panel = .report
     }
     func replay(demo: Bool = false, back: Bool = false, output: PianoSound? = nil, onEnd: (() -> Void)? = nil) {
-        guard !studyingHarmony else { return }
+        guard !inStudy else { return }
         endListening()
         if playing {
             stopReplay()

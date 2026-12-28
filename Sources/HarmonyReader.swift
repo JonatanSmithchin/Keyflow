@@ -5,23 +5,39 @@ import SwiftUI
 /// The lesson points to a physical PDF page, including covers and front matter.
 struct HarmonyReader: View {
     let unit: HarmonyUnit
-    private var book: HarmonyBook { unit.book }
+    let onClose: () -> Void
+    var body: some View {
+        StudyReader(
+            book: .volume(unit.book), url: unit.book.url, page: unit.pdfPage,
+            unit: unit, onClose: onClose)
+    }
+}
+
+struct StudyReader: View {
+    let book: StudyBook
+    let unit: HarmonyUnit?
+    let shelf: Studio?
     let onClose: () -> Void
     @StateObject private var reader: BookReader
     @State private var entry: String?
     @FocusState private var enteringPage: Bool
 
-    init(unit: HarmonyUnit, onClose: @escaping () -> Void) {
+    init(
+        book: StudyBook, url: URL?, page: Int, unit: HarmonyUnit? = nil, shelf: Studio? = nil,
+        onClose: @escaping () -> Void
+    ) {
+        self.book = book
         self.unit = unit
+        self.shelf = shelf
         self.onClose = onClose
-        _reader = StateObject(wrappedValue: BookReader(book: unit.book, page: unit.pdfPage))
+        _reader = StateObject(wrappedValue: BookReader(url: url, pageCount: book.pageCount, page: page))
     }
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
-                Action("回到练琴", "pianokeys", 3, small: true, action: onClose)
-                    .fixedSize().help("返回本课 · Esc")
+                Action(shelf == nil ? "回到练琴" : "回到图书", "arrow.backward", 3, small: true, action: onClose)
+                    .fixedSize().help("返回 · Esc")
                 FineLine(vertical: true).frame(height: 26)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(book.title).font(.system(size: 16, weight: .semibold))
@@ -34,6 +50,36 @@ struct HarmonyReader: View {
                 }
                 .font(.system(size: 13, weight: .medium)).foregroundStyle(Ink.brand).fixedSize()
                 .help(book.englishTitle)
+                if let shelf {
+                    if let unit {
+                        let lessons = unit.book.lessons(onPage: reader.current)
+                        if lessons.count > 1 {
+                            Menu("选择课程") {
+                                ForEach(lessons) { lesson in
+                                    Button(lesson.title) { shelf.openBookLesson(lesson) }
+                                }
+                            }
+                            .fixedSize()
+                        } else {
+                            let target = lessons.first ?? unit
+                            Action("进入课堂", "pianokeys", 1, small: true) { shelf.openBookLesson(target) }
+                                .help(target.title)
+                        }
+                    } else {
+                        let studies = Czerny599.studies(on: reader.current)
+                        if studies.count > 1 {
+                            Menu("练习本页") {
+                                ForEach(studies, id: \.self) { n in
+                                    Button("练习第 \(n) 首") { shelf.practiceExercise(n) }
+                                }
+                            }
+                            .fixedSize()
+                        } else {
+                            let n = studies.first ?? 1
+                            Action("练习第 \(n) 首", "pianokeys", 1, small: true) { shelf.practiceExercise(n) }
+                        }
+                    }
+                }
             }
             .padding(.horizontal, 16).frame(height: 56)
             FineLine()
@@ -71,15 +117,25 @@ struct HarmonyReader: View {
             Text("/ \(reader.count)").font(numeral(13, .medium)).foregroundStyle(Ink.muted)
             Action("", "chevron.right", 0, small: true) { jump(to: reader.current + 1) }
                 .disabled(reader.current >= reader.count).accessibilityLabel("下一页").help("下一页")
-            Action("本课 p.\(unit.printPage)", "bookmark", 3, small: true) { jump(to: reader.start) }
-                .help("回到本课 · PDF 第 \(reader.start) 页")
+            Action(unit.map { "本课 p.\($0.printPage)" } ?? "第 \(reader.start) 页", "bookmark", 3, small: true) {
+                jump(to: reader.start)
+            }
+            .help("回到 PDF 第 \(reader.start) 页")
             Menu {
-                Button("本章开头") { jump(to: unit.chapterPDFPage) }
-                if book == .orem {
-                    Button("序言") { jump(to: 7) }
-                    Button("如何使用本书") { jump(to: 8) }
+                if let unit {
+                    Button("本章开头") { jump(to: unit.chapterPDFPage) }
+                    if book == .orem {
+                        Button("序言") { jump(to: 7) }
+                        Button("如何使用本书") { jump(to: 8) }
+                    }
+                    Button("原书目录") { jump(to: book == .orem ? 9 : 2) }
+                } else {
+                    Button("封面") { jump(to: 1) }
+                    ForEach(Czerny599.sections.indices, id: \.self) { index in
+                        let section = Czerny599.sections[index]
+                        Button("\(section.start) · \(section.title)") { jump(to: Czerny599.page(section.start)) }
+                    }
                 }
-                Button("原书目录") { jump(to: book == .orem ? 9 : 2) }
             } label: {
                 Label("目录", systemImage: "list.bullet")
             }
@@ -112,10 +168,10 @@ struct HarmonyReader: View {
     private weak var view: PDFView?
     private var changes: AnyCancellable?
 
-    init(book: HarmonyBook, page: Int) {
-        let pdf = book.url.flatMap { PDFDocument(url: $0) }
+    init(url: URL?, pageCount: Int, page: Int) {
+        let pdf = url.flatMap { PDFDocument(url: $0) }
         let valid = pdf.flatMap { !$0.isLocked && $0.pageCount > 0 ? $0 : nil }
-        let count = max(1, valid?.pageCount ?? book.pageCount)
+        let count = max(1, valid?.pageCount ?? pageCount)
         let first = cap(page, 1, count)
         self.document = valid
         self.count = count

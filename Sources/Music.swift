@@ -202,6 +202,8 @@ struct Lesson: Identifiable, Codable {
     var keySignature: Int = 0
     var tempoQuarter: Int?
     var sourceTempo: TempoMark?
+    /// Suggested starting speed for learners. Never export as a printed metronome marking.
+    var suggestedTempo: Int?
     var tempoWord: String?
     var navigation: [NavigationMark]?
     var playOrder: PlayOrder?
@@ -584,7 +586,8 @@ extension Lesson {
     var sane: Bool {
         guard (1...16).contains(meter), [1, 2, 4, 8, 16].contains(denominator),
             (1...1400).contains(barCount ?? 0), !parts.isEmpty, parts.count <= 50_000,
-            (25...240).contains(tempo), sourceTempo?.valid != false, (tempoWord?.count ?? 0) <= 64,
+            (25...240).contains(tempo), (25...240).contains(suggestedTempo ?? tempo),
+            sourceTempo?.valid != false, (tempoWord?.count ?? 0) <= 64,
             let id = referenceID, UUID(uuidString: id) != nil
         else { return false }
         guard (-7...7).contains(keySignature), checkBars.allSatisfy({ (1...bars).contains($0) }),

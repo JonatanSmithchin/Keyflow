@@ -294,6 +294,7 @@ import Foundation
         }
         checkPlayback()
         try await checkDailyPractice(url.appendingPathComponent("DailyPractice"))
+        try checkBooks(url.appendingPathComponent("BooksPractice"))
         try checkArticulation()
         try checkTempo(url.appendingPathComponent("Tempo"))
         try checkRoutes(url.appendingPathComponent("Orders"))

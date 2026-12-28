@@ -28,6 +28,9 @@ struct TempoMark: Codable, Hashable {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
         guard !text.isEmpty, text.count < 64 else { return nil }
         let words = text.lowercased().split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        // Keep multiword style indications intact without accepting arbitrary prose.
+        let phrase = words.joined(separator: " ").replacingOccurrences(of: "’", with: "'")
+        if ["allegretto all'ungherese", "allegro al galop", "allegro à la valse"].contains(phrase) { return text }
         let known: Set<String> = [
             "grave", "largo", "larghetto", "lento", "adagio", "andante", "andantino",
             "moderato", "allegretto", "allegro", "vivace", "vivacissimo", "presto", "prestissimo", "maestoso",
@@ -36,7 +39,7 @@ struct TempoMark: Codable, Hashable {
         let qualifiers: Set<String> = [
             "assai", "molto", "non", "troppo", "ma", "poco", "con", "moto", "brio", "fuoco", "e",
             "sempre", "espressivo", "tranquillo", "quasi", "più", "piu", "un", "vivamente", "rubato", "alla",
-            "breve",
+            "breve", "scherzando",
         ]
         guard words.contains(where: known.contains),
             words.allSatisfy({ known.contains($0) || qualifiers.contains($0) })
@@ -64,7 +67,8 @@ extension Lesson {
     static let initialPracticeTempo = 76
     var clockUnit: NoteUnit { NoteUnit.matching(quarters: 4 / Double(denominator))?.0 ?? .quarter }
     var referenceTempo: Int {
-        sourceTempo?.practice(denominator: denominator) ?? (isImport ? Self.initialPracticeTempo : tempo)
+        sourceTempo?.practice(denominator: denominator) ?? suggestedTempo
+            ?? (isImport ? Self.initialPracticeTempo : tempo)
     }
     var noTempo: Bool { isImport && sourceTempo == nil }
     var compoundPulses: Bool { denominator == 8 && meter >= 6 && meter.isMultiple(of: 3) }
